@@ -1,5 +1,12 @@
 import { BANQUETS, BANQUET_COURSES, CORONATION, GOODS, REGIONS } from './data.mjs';
-import { available, clamp, mean, needs, round, seasonalRecipe } from './model.mjs';
+import { available, clamp, mean, needs, round, seasonFor, seasonalRecipe } from './model.mjs';
+
+export function duelBrief(day) {
+  const term=seasonFor(day).key;
+  const [main,methods]=({spring:['fish',['蒸','熘']],summer:['yellowcrab',['爆','蒸']],
+    autumn:['autumncrab',['炒','蒸']],winter:['lamb',['煨','炖']]})[term];
+  return {main,methods,title:GOODS[main].name+'压轴大菜'};
+}
 
 export function banquetCourse(recipe) {
   if (recipe.course===0) return 'cold';

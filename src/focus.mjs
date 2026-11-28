@@ -1,6 +1,6 @@
 export function controlKey(node) {
   if (!node?.dataset?.action) return null;
-  return ['action','key','heat','role','station','panel','direction'].map(key=>node.dataset[key]??'').join('|');
+  return ['action','key','move','heat','role','station','panel','direction'].map(key=>node.dataset[key]??'').join('|');
 }
 
 export function restoreControlFocus(active, key, scope) {

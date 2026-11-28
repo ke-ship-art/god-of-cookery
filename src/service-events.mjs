@@ -1,5 +1,5 @@
-import { GOODS, METHODS } from './data.mjs';
-import { roll, round, seasonFor } from './model.mjs';
+import { GOODS, GUESTS } from './data.mjs';
+import { affinity, flavor, roll, seasonalRecipe, seasonFor } from './model.mjs';
 
 export const ENCOUNTERS={
   troupe:{name:'梨园戏班赶场',condition:'全席均分 ≥ 78 · ¥36 润喉钱',pay:36,rep:1.5,patienceCost:4},
@@ -7,6 +7,18 @@ export const ENCOUNTERS={
   connoisseur:{name:'游方食隐',condition:'单菜 ≥ 86 并结席 · ¥48 雅赏',pay:48,rep:2},
 };
 export const STREAK_MILESTONES=[3,5,8];
+export const MENU_SECONDS=4;
+
+export function salesAppeal(recipe,table,day) {
+  const guest=GUESTS[table.guest];
+  const taste=affinity(flavor(recipe,{day}),table.guest);
+  return taste+(seasonalRecipe(recipe,day)?9:0)-Math.max(0,recipe.price-guest.budget*.39)*.56;
+}
+
+export function neighboringTables(state,source) {
+  return state.tables.filter(table=>table!==source&&table.status==='waiting'&&!table.banquet&&!table.visit&&
+    (source.banquet||Math.abs(table.number-source.number)<=2));
+}
 
 export function encounterFor(state,index) {
   const key=state.day+'-encounter-'+index;
@@ -26,11 +38,4 @@ export function encounterRewardText(table) {
   if (table.encounter==='connoisseur') return '食隐雅赏 ＋¥48';
   const gift=GOODS[table.encounterGift];
   return gift?'赠鲜'+gift.name+' ×1':'';
-}
-
-export function sparkWindow(job,recipe,elapsed) {
-  const method=METHODS[recipe?.method];
-  if (!method||job?.stage!=='cook'||job.master||job.sparked||(job.toss?.boost??0)>=8||elapsed>=job.cookUntil) return false;
-  const fraction=['煨','炖'].includes(recipe.method)?.5:.34;
-  return job.dose>=round(Math.max(1.4,method.ideal*fraction),8);
 }

@@ -1,13 +1,13 @@
 import { createAudio } from './audio.mjs';
 import { CODEX_KEY, collectCodex } from './codex.mjs';
 import { controlKey, restoreControlFocus } from './focus.mjs';
-import { createGame, transition } from './game.mjs';
+import { createGame, readingMenu, transition } from './game.mjs';
 import { loadProgress, saveProgress, SAVE_KEY } from './save.mjs';
 import { navigateWorkspace, servicePause, workspaceFor } from './workspace.mjs';
 import { methodGroup } from './dining-art.mjs';
 import { createStageShow, serviceChanges } from './stage-show.mjs';
 import { houseTier } from './house-art.mjs';
-import { applyLabPreset, labReport } from './lab-guide.mjs';
+import { applyLabPreset, tastingNote } from './lab-guide.mjs';
 import { codexContents, desk, dialogContents, drawCodex, drawLab, drawShowcase, formatTime, labTrialContents, liveFields, orderPageSize, rail, renderView, showServiceNotice, starterDraft, top, updateBanquetPreview, workTables } from './views.mjs';
 
 const root=document.querySelector('#view');
@@ -36,6 +36,8 @@ const ui={
   sound:false,storageBlocked:loaded.blocked,table:null,station:0,panels:{},pages:{},
   codexBook:archive.book,codexBlocked:archive.blocked,...viewport(),
 };
+if (state.trial) ui.view='lab';
+if (state.phase==='duel'&&!state.duel.player) ui.hold=null;
 let toastTimer;
 let saveAt=0;
 let lastTick=performance.now();
@@ -61,7 +63,10 @@ function persist() {
   showToast('本浏览器当前无法写入存档。本页内仍可继续经营。');
 }
 function playIsRunning() {
-  return state.phase==='service'&&!servicePause(state.phase,ui)&&!dialog.open&&!document.hidden;
+  if (dialog.open||document.hidden||ui.hold) return false;
+  if (state.phase==='duel') return !!state.duel.player;
+  if (state.phase==='morning') return !!state.trial&&ui.view==='lab';
+  return state.phase==='service'&&!servicePause(state.phase,ui);
 }
 function syncAudio() {
   const running=playIsRunning();
@@ -70,7 +75,7 @@ function syncAudio() {
   audio.ambience(running&&state.tables.some(t=>t.status==='waiting'));
 }
 function updateKitchen() {
-  const alerts=liveFields(state,root,!playIsRunning());
+  const alerts=liveFields(state,root);
   if (!playIsRunning()||!ui.sound) return;
   for (const id of alerts) if (!dryStoves.has(id)) audio.play('dry-pan');
   dryStoves=new Set(alerts);
@@ -115,7 +120,9 @@ function redraw() {
   updateKitchen();
   restoreControlFocus(active,focusKey,dialog.open?dialog:document);
 }
-const changeStamp = s => [s.phase,houseTier(s),s.arrivals,s.jobs.map(j=>j.stage+':'+(j.passUntil||0)).join(','),s.notes[0]?.text].join('|');
+const changeStamp = s => [s.phase,houseTier(s),s.arrivals,s.jobs.map(j=>j.id+':'+j.stage+':'+(j.passUntil||0)).join(','),
+  s.tables.map(table=>table.status+':'+readingMenu(s,table)).join(','),s.notes[0]?.text,
+  !!s.trial,s.duel?.player?.job?.stage,s.duel?.rival?.job?.stage].join('|');
 
 function updateCodex() {
   const archive=collectCodex(storage,state,ui.codexBook);
@@ -125,7 +132,7 @@ function updateCodex() {
 function apply(action) {
   const previous=state;
   const wasRunning=playIsRunning();
-  const {state:next,sound,message}=transition(state,action);
+  const {state:next,sound,message,tasting}=transition(state,action);
   state=next;
   if (state===previous) {
     if(message) showToast(message);
@@ -142,24 +149,23 @@ function apply(action) {
     if (state.phase==='night') ui.panels.ledger=['won','lost'].includes(state.duel?.status)?'duel':'overview';
     if (state.phase==='morning') ui.pages={};
   }
-  const newRecipe=action.type==='research'?state.recipes.at(-1):null;
-  if (newRecipe) {
-    labTrial={recipe:newRecipe,report:labReport(previous,newRecipe,action.guest)};
-    ui.draft=starterDraft();
+  if (tasting) {
+    const {recipe,sample,guest}=tasting;
+    labTrial={recipe,report:{sample,advice:tastingNote(recipe,sample,guest),style:'实测火候 '+sample.fire+' 分'}};
+    ui.draft=recipe.signature?starterDraft():{...recipe};
     ui.labPreset=null;
   }
-  if (newRecipe?.signature||state.won!==previous.won||state.crownedDay!==previous.crownedDay) updateCodex();
+  if (tasting?.recipe.signature||state.won!==previous.won||state.crownedDay!==previous.crownedDay) updateCodex();
   ensureSelection();
-  if (action.type==='spark') updateKitchen();
-  else if (action.type!=='tick'||changeStamp(previous)!==changeStamp(state)) redraw();
-  if (['bid','retail'].includes(action.type)&&state.ledger.purchases>previous.ledger.purchases) {
+  if (action.type!=='tick'||changeStamp(previous)!==changeStamp(state)) redraw();
+  if (['bid-step','retail'].includes(action.type)&&state.ledger.purchases>previous.ledger.purchases) {
     stageShow.purchase(action.key,state.ledger.purchases-previous.ledger.purchases);
   }
   if (wasRunning) {
     const changes=serviceChanges(previous,state,action.type);
     if (changes) {
-      if (changes.served.length||changes.mastered.length||changes.sparked.length||changes.settled.length||changes.milestones.length) stageShow.show(changes,state);
-      const cues=changes.firing.map(job=>methodGroup(state.recipes.find(recipe=>recipe.id===job.recipe).method)==='simmer'?'simmer':'sizzle');
+      if (changes.focus||changes.served.length||changes.mastered.length||changes.sparked.length||changes.settled.length||changes.milestones.length) stageShow.show(changes,state);
+      const cues=changes.firing.map(job=>['simmer','steamer'].includes(methodGroup(state.recipes.find(recipe=>recipe.id===job.recipe).method))?'simmer':'sizzle');
       for (const job of changes.served) cues.push(job.result.score>=92?'plate-gold':'serve');
       for (const table of changes.settled) cues.push(table.status==='paid'?'coin':'knock');
       if (changes.mastered.length) cues.push('master');
@@ -170,10 +176,10 @@ function apply(action) {
       audio.scene(cues);
     }
   }
-  if (!['master','tea','spark','fast-forward','research'].includes(action.type)) audio.play(sound);
+  if (!tasting&&!['tea','fast-forward'].includes(action.type)) audio.play(sound);
   syncAudio();
   if (state.crownedDay!==previous.crownedDay) dialogOpen('honor');
-  else if (newRecipe) showLabTrial();
+  else if (tasting) showLabTrial();
   else if (message) showToast(message);
   return true;
 }
@@ -215,6 +221,7 @@ function dialogOpen(kind,key) {
   syncAudio();
 }
 function navigate(view) {
+  if (state.phase==='duel') return;
   const from=ui.view;
   if (dialog.open) dialog.close();
   if (state.phase==='service'&&from==='kitchen'&&view!=='kitchen') persist();
@@ -227,7 +234,7 @@ function navigate(view) {
 document.addEventListener('click',async event=>{
   const button=event.target.closest('button[data-action]');
   if (!button) return;
-  const {action,key,role,panel,index}=button.dataset;
+  const {action,key,role,panel,index,move,heat}=button.dataset;
   switch(action) {
     case 'nav': navigate(key); return;
     case 'return-kitchen': navigate('kitchen'); return;
@@ -292,6 +299,9 @@ document.addEventListener('click',async event=>{
     case 'bid-dialog':
     case 'retail-dialog': dialogOpen(action,key);return;
     case 'dismiss': dialog.close();return;
+    case 'bid-drop':
+      if (apply({type:'bid-step',key,move:'drop'})) dialog.close();
+      return;
     case 'pause':
       ui.hold=ui.hold?null:'manual';
       lastTick=performance.now();
@@ -305,11 +315,11 @@ document.addEventListener('click',async event=>{
       if(ui.sound) audio.play('bell');
       return;
     default:
-      if (['master','rush','tea','spark'].includes(action)&&!playIsRunning()) {
-        showToast('请先继续营业。');
+      if (['focus','rush','tea','chop','stove-heat','toss','pour','pull','fast-pass','gift-tea','apologize','trial-step','duel-step'].includes(action)&&!playIsRunning()) {
+        showToast('请先继续当前场次。');
         return;
       }
-      apply({type:action,key,id:key,role,speed:Number(key)});
+      apply({type:action,key,id:key,role,speed:Number(key),move,heat:Number(heat)});
   }
 });
 dialog.addEventListener('close',()=>{
@@ -330,13 +340,37 @@ document.addEventListener('submit',event=>{
   const data=new FormData(form);
   const type=form.dataset.form,key=form.dataset.key;
   if (type==='research') {
-    if (!dialog.open) apply({type,recipe:ui.draft,guest:ui.guest});
+    if (!dialog.open) {
+      lastTick=performance.now();
+      apply({type,recipe:ui.draft,guest:ui.guest});
+    }
+  }
+  else if (type==='duel-start') {
+    lastTick=performance.now();
+    apply({type,method:data.get('method'),season:data.get('season'),sequence:data.get('sequence')});
+  }
+  else if (type==='recommend') {
+    if(playIsRunning()) apply({type,id:key,recipe:data.get('recipe')});
+  }
+  else if (type==='bid-step') {
+    if(apply({type,key,bid:data.get('value'),move:event.submitter?.value??'raise'})) {
+      if(state.market[key].status==='open') dialogOpen('bid-dialog',key);
+      else dialog.close();
+    }
   }
   else if (type==='price') apply({type,id:key,price:data.get('price')});
   else if (type==='book-banquet') {
     if (apply({type,key,menu:data.getAll('dish')})) dialog.close();
   }
   else if (apply({type,key,bid:data.get('value'),qty:data.get('value')})) dialog.close();
+});
+document.addEventListener('keydown',event=>{
+  if(event.code!=='Space'||event.repeat||event.target.closest('input,button,select,textarea,[contenteditable]')||!playIsRunning()) return;
+  const prep=state.jobs.find(job=>job.stage==='prep');
+  if(state.phase==='service'&&prep) apply({type:'chop',id:prep.id});
+  else if(state.phase==='duel'&&state.duel.player?.job.stage==='prep') apply({type:'duel-step',move:'chop'});
+  else return;
+  event.preventDefault();
 });
 dialog.addEventListener('change',event=>{
   if (event.target.id==='codex-region') {
@@ -381,7 +415,7 @@ window.addEventListener('storage',event=>{
   }
   if (event.key!==SAVE_KEY||!event.newValue||event.newValue===JSON.stringify(state)) return;
   ui.storageBlocked=true;
-  if (state.phase==='service') ui.hold='storage';
+  if (state.phase==='service'||state.phase==='duel'||state.trial) ui.hold='storage';
   redraw();syncAudio();
   showToast('另一标签页已更新存档。刷新后可接手最新进度。');
 });
@@ -404,5 +438,6 @@ setInterval(()=>{
   apply({type:'tick',dt:delta});
   document.querySelector('#clock').textContent=formatTime(state);
   updateKitchen();
-  audio.bed(state.jobs);
+  const craftJobs=state.phase==='duel'?[state.duel.player.job,state.duel.rival.job]:state.trial?[state.trial.job]:state.jobs;
+  audio.bed(craftJobs);
 },45);

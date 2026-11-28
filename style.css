@@ -2086,3 +2086,126 @@ body[data-house-tier="imperial"] #view[data-live] .kitchen-heading .hero::after{
 @media(prefers-reduced-motion:reduce){
   .stove-scene.spark-flash::after,.fx-wok-wave{display:none}
 }
+#view[data-live]{overflow:clip;padding:8px 12px;gap:7px}
+#view[data-live] .kitchen-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}
+#view[data-live] .kitchen-heading .hero{min-height:42px;padding:4px 10px}
+#view[data-live] .hero h1{font-size:1.45rem;line-height:1.08}
+#view[data-live] .hero-meta{font-size:.7rem}
+#view[data-live] .kitchen-heading .gamebar{padding:4px 7px;gap:6px;flex-direction:row;align-items:center}
+#view[data-live] .kitchen-grid{display:grid;align-content:start;gap:9px;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)}
+#view[data-live] .stations{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:6px}
+#view[data-live] .expanded-stations{grid-template-columns:repeat(6,minmax(0,1fr))}
+#view[data-live] .stations .station{min-width:0;min-height:0;padding:6px;display:block;grid-column:auto}
+#view[data-live] .expanded-stations .cooking-station{grid-column:span 2}
+#view[data-live] .expanded-stations :is(.prep-station,.pass-station){grid-column:span 3;grid-row:auto}
+#view[data-live] .stove-scene{height:clamp(64px,12dvh,116px);margin:3px 0}
+#view[data-live] .stove-controls{min-width:0;display:grid;gap:2px}
+#view[data-live] .station h3{font-size:1rem;line-height:1.1}
+.fire-commands,.duel-knife{display:grid;gap:4px;margin-top:3px}
+.heat-controls,.pan-controls{display:grid;gap:3px;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.fire-commands .btn{font-size:.8rem;padding:3px 2px;min-height:30px;line-height:1.02;white-space:nowrap}
+.heat-controls [aria-pressed=true]{border-color:#d89557;background:#683c26;color:#ffe1a3}
+.knife-track{height:14px;border:1px solid #96714e;border-radius:4px;position:relative;background:#302019;overflow:hidden;margin:4px 0}
+.knife-track i,.knife-track b{position:absolute;inset-block:0}
+.knife-track i{left:var(--knife-left,53%);width:var(--knife-width,17%);background:#c98b42}
+.knife-track b{left:var(--cursor,0%);width:3px;background:#fff4cb;transform:translateX(-50%)}
+.knife-track[data-ready] i{background:#ffd579;box-shadow:0 0 11px #ffcb64}
+[data-focus] .knife-track,[data-focus] .fire-commands{outline:1px solid #eeca75;border-radius:4px}
+#view[data-live] .bench-craft{min-width:0}
+#view[data-live] .prep-theater{float:left;width:24%;height:46px;margin:0 6px 1px 0}
+#view[data-live] .prep-station p{margin:3px 0}
+#view[data-live] .pass-list .rowline{grid-template-columns:28px minmax(0,1fr) auto;align-items:center}
+#view[data-live] .pass-porcelain{width:27px}
+.recommend-bar,.table-repair{display:flex;gap:4px;align-items:center;margin:3px 0;font-size:.73rem}
+.recommend-bar select{min-width:0;flex:1}
+.recommend-bar select,.recommend-bar .btn,.table-repair .btn{min-height:29px;padding:3px 5px;font-size:.75rem;white-space:nowrap}
+.table-repair span{flex:1}
+.orders-queue{min-width:0}
+.table-tail:empty{display:none}
+#view[data-live] .table-tickets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:5px}
+#view[data-live] .table-tickets .ticket{min-width:0}
+#view[data-live] .table-tickets .ticket span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#view[data-live] .table-tickets .ticket em{flex:none}
+#view[data-live] .table-tail:not(:empty){display:flex;align-items:center;gap:5px}
+#view[data-live] .table-tail .guest-tabletop{flex:1;min-width:0}
+.craft-trial{width:min(100%,460px);align-self:center}
+.craft-stove .stove-scene{height:clamp(95px,25dvh,220px)}
+.craft-stove .live-heat{margin:4px 0}
+.duel-live-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.duel-live-grid>*{min-width:0}
+.duel-live-grid .duel-setup{display:grid;gap:7px;align-content:start}
+.duel-live-grid .stove-scene{height:clamp(70px,19dvh,175px)}
+.duel-clock strong{font-variant-numeric:tabular-nums;color:#ffda91}
+.duel-tastes{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.duel-tastes>div{display:grid;gap:2px;min-width:0;font-size:.75rem}
+.duel-tastes meter{width:100%;height:6px}
+.duel-tastes meter+meter::-webkit-meter-optimum-value{background:#a893bd}
+.lab-process-hint{margin:0}
+#view[data-kitchen-paused] .craft-stove *{animation-play-state:paused}
+.stall-display .basket-check{position:absolute;z-index:4;right:6px;bottom:5px;min-height:28px;padding:3px 7px;font-size:.75rem;background:#35261df2;border-color:#ddba86}
+.stall-display:has(>.tag) .basket-check{bottom:auto;top:5px}
+.stall-display:has(>.tag)>.tag{right:6px;left:auto}
+.basket-reveal{position:absolute;right:5px;bottom:5px;width:45px;height:29px;z-index:3;filter:drop-shadow(0 2px 2px #211713);pointer-events:none}
+.stall-display[data-basket=stale] .basket-reveal{filter:saturate(.45) drop-shadow(0 2px 2px #211713)}
+.stall-display[data-basket=prime] .basket-reveal{filter:drop-shadow(0 0 4px #ffe495)}
+.stall-display:has(>.tag) .basket-reveal{bottom:auto;top:4px}
+.cooking-station[data-intensity="1"] .stove-flames{opacity:.62}
+.cooking-station[data-intensity="3"] .stove-flames{filter:brightness(1.25)}
+@media(max-width:800px){
+  #view[data-live]{padding:5px 6px;gap:5px}
+  #view[data-live] .kitchen-heading{grid-template-columns:minmax(0,1fr);gap:4px}
+  #view[data-live] .kitchen-heading .hero{min-height:34px}
+  #view[data-live] .kitchen-heading .hero>div,
+  #view[data-live] .kitchen-heading .hero>div:has(.house-banner){display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+  #view[data-live] .kitchen-heading .house-banner{width:46px;max-height:20px}
+  #view[data-live] .kitchen-heading .hero .streak-badge{position:static;font-size:.61rem;padding:1px 3px;white-space:nowrap}
+  #view[data-live] .kitchen-heading .streak-badge svg{height:13px;width:11px}
+  #view[data-live] .hero h1{font-size:1.03rem;margin:0}
+  #view[data-live]:has(.kitchen-grid) .gamebar{justify-content:space-between;min-height:32px;gap:4px;margin:0}
+  #view[data-live] .hero-meta{white-space:nowrap;font-size:.62rem}
+  #view[data-live] .kitchen-grid{grid-template-columns:minmax(0,1fr);gap:5px}
+  #view[data-live] .stations{gap:4px}
+  #view[data-live] .stove-scene{height:clamp(53px,8dvh,76px)}
+  #view[data-live] .stations .station{padding:4px}
+  #view[data-live] .cooking-station>.rowline{gap:2px;min-height:0}
+  #view[data-live] .stations .station .btn{min-height:25px;padding:3px 2px;font-size:.71rem}
+  #view[data-live] .stove-caption,#view[data-live] .stations .stove-readout small{font-size:.63rem;line-height:1.2}
+  #view[data-live] .stove-readout{display:flex;flex-wrap:nowrap;align-items:center;gap:2px;margin:0;min-height:0}
+  #view[data-live] .stove-readout small:last-child{display:none}
+  #view[data-live] .stove-dish{font-size:.72rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}
+  #view[data-live] .fire-commands,#view[data-live] .heat-controls,#view[data-live] .pan-controls{gap:2px}
+  #view[data-live] .manager-strip{min-height:0;margin:0;padding:3px;gap:3px;display:grid;grid-template-columns:88px minmax(0,1fr)}
+  #view[data-live] .manager-strip label{display:block;font-size:0;white-space:nowrap}
+  #view[data-live] .manager-strip select{min-width:0;width:100%;max-width:96px;padding-inline:7px 5px;font-size:.67rem}
+  #view[data-live] .manager-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  #view[data-live] .manager-actions .btn{min-height:28px;padding:2px 4px;font-size:.68rem}
+  #view[data-live] .orders-panel{display:flex;gap:3px}
+  #view[data-live] .orders-panel .section-head{display:none}
+  #view[data-live] .orders-queue{display:flex;gap:3px;align-items:center}
+  #view[data-live] .table-queue{flex:1;grid-template-columns:repeat(3,minmax(0,1fr))}
+  #view[data-live] .orders-queue .queue-ticket{min-width:0;padding-inline:3px}
+  #view[data-live] .queue-identity{min-width:0}
+  #view[data-live] .queue-identity>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #view[data-live] .orders-queue .pager{flex:none;gap:2px}
+  #view[data-live] .orders-panel .table{padding:5px;gap:2px}
+  #view[data-live] .table .fine{font-size:.68rem;margin:0}
+  #view[data-live] .table .ticket{margin-top:1px;padding:1px 4px;font-size:.67rem}
+  #view[data-live] .table-tickets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px}
+  #view[data-live] .table .ticket{min-width:0;display:flex}
+  #view[data-live] .table .ticket span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #view[data-live] .table .ticket em{flex:none}
+  #view[data-live] .table-tail{display:flex;align-items:center;gap:4px}
+  #view[data-live] .table-tail:empty{display:none}
+  #view[data-live] .guest-scene{min-height:44px;max-height:59px;grid-template-columns:36px minmax(0,1fr);padding:4px 9%;gap:4px}
+  #view[data-live] .guest-scene .guest-portrait{max-height:46px}
+  #view[data-live] .guest-scene blockquote{font-size:.68rem;line-height:1.25;padding:3px 5px}
+  #view[data-live] .guest-tabletop{min-height:30px;padding-block:1px;flex:1}
+  #view[data-live] .laid-dish{width:25px}
+  #view[data-live] .orders-panel .pager .btn{min-height:22px;padding:2px 4px}
+  #view[data-live] .prep-theater{height:34px;width:21%;margin-inline-end:4px}
+  #view[data-live] .prep-station p,#view[data-live] .pass-station p{font-size:.67rem;line-height:1.2}
+}
+@media(max-width:530px){
+  #view[data-live] .kitchen-heading .hero{display:none}
+  #view[data-live] .table .royal-timing{line-height:1.2;margin:1px 0}
+}

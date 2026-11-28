@@ -55,6 +55,10 @@ export function createAudio() {
     if (name==='chop'||name==='knock') {
       hiss(now,1100,.088,.28);
       tone(now,name==='chop'?390:220,110,.083,.12,'triangle');
+    } else if (name==='heat-click'||name==='bid-call'||name==='inspect') {
+      hiss(now,name==='inspect'?750:1640,.09,.12);
+      tone(now,name==='bid-call'?390:280,155,.12,.11,'triangle');
+      if(name==='bid-call') tone(now+.075,530,350,.1,.08,'triangle');
     } else if (name==='sizzle') {
       hiss(now,1800,1.18,.24,'highpass');
       for(let i=0;i<9;i++) hiss(now+i*.1,2200+Math.random()*1200,.09,.11);

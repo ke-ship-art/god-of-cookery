@@ -1,13 +1,17 @@
 import { BANQUETS, DUEL, EXPANSION, GOODS, GUESTS, METHODS, PACES, RECIPES, REGIONS, RIVALS, SEASONINGS, STAFF, STAFF_ROLES } from './data.mjs';
-import { banquetOutcome, banquetStock, checkBanquet, coronationProgress, coronationUnlocked, defenseCost } from './banquets.mjs';
+import { banquetOutcome, banquetStock, checkBanquet, coronationProgress, coronationUnlocked, defenseCost, duelBrief } from './banquets.mjs';
 import { affinity, clamp, cleanRecipe, flavor, freshness, kitchenGrade, mean, needs, passSeconds,
-  plateHeat, prepSeconds, quality, roll, round, seasonFor, seasonSupply, signaturePremium, withdraw } from './model.mjs';
-import { ENCOUNTERS, encounterFor, encounterGift, encounterRewardText, sparkWindow } from './service-events.mjs';
+  integrateFire, plateHeat, prepSeconds, quality, roll, round, SEQUENCES, seasonFor, seasonSupply, signaturePremium, stoveStatus, withdraw } from './model.mjs';
+import { ENCOUNTERS, MENU_SECONDS, encounterFor, encounterGift, encounterRewardText, neighboringTables, salesAppeal } from './service-events.mjs';
+import { armFire, beginManual, chop, finishFire, intervene, moment } from './craft.mjs';
+import { INSPECTION_LIMIT, basketClue, basketQuality, haggle } from './market-rules.mjs';
+import { advanceContest, competitionRecipe, judgeContest, judgeCraft, rivalContest } from './duel-craft.mjs';
 
-export const VERSION = 8;
+export const VERSION = 9;
 export const OPENING_PATIENCE = 12;
 export const SERVICE_END = 157;
-export const MASTER_COOLDOWN = 24;
+export const MASTER_COOLDOWN = 30;
+export const FOCUS_SECONDS = 7;
 export const RUSH_COOLDOWN = 5;
 export const TEA_SECONDS = 18;
 export const SPEEDS = [1,2,4];
@@ -45,16 +49,16 @@ function note(state, text, kind='info') {
   state.notes.unshift({day:state.day,text,kind});
   state.notes.length = Math.min(30,state.notes.length);
 }
-function addLot(state, good, qty, initial, cost) {
-  state.stock.push({good,qty,initial,cost,day:state.day});
+function addLot(state, good, qty, initial, cost, decay=1) {
+  state.stock.push({good,qty,initial,cost,day:state.day,...(decay!==1?{decay}:{})});
 }
 export function createGame(seed=63829) {
   const state = {
     version:VERSION,seed,day:1,phase:'morning',cash:680,rep:36,gold:false,won:false,pace:'normal',rotation:'fifo',seq:20,
     recipes:RECIPES.map(recipe => ({...recipe,enabled:!!recipe.enabled})), stock:[],
-    market:marketFor(1,seed),staff:[],rivalChoice:'',scouted:false,duel:null,duelStart:DUEL.firstDay,rivalQuietUntil:0,
+    market:marketFor(1,seed),staff:[],rivalChoice:'',basketChecks:0,rivalDebt:0,trial:null,duel:null,duelStart:DUEL.firstDay,rivalQuietUntil:0,
     elapsed:0,closing:false,arrivals:0,signatureAttempted:false,tables:[],jobs:[],history:[],
-    speed:1,masterAt:0,rushAt:0,priorityTable:null,streak:0,
+    speed:1,masterAt:0,focusUntil:0,rushAt:0,priorityTable:null,streak:0,
     expanded:false,standing:0,banquet:null,royalPerfectDay:null,crownedDay:null,
     ledger:newLedger(),notes:[],inspections:0,
   };
@@ -73,9 +77,10 @@ export function offer(state, key) {
   let {qty,rival} = lot;
   if (blocked && key==='fish') { qty=Math.max(2,qty-3); rival+=17; }
   if (state.rivalChoice === 'switch' && key==='mushroom') qty+=4;
-  const opening = Math.ceil(lot.opening / lot.qty * qty);
+  const opening = Math.ceil(lot.opening / lot.qty * qty * (rivalClosed(state)?1-DUEL.bidDiscount:1));
   const normalBenchmark = Math.ceil(rival / lot.qty * qty);
-  const benchmark = rivalClosed(state)?Math.floor(normalBenchmark*(1-DUEL.bidDiscount)):normalBenchmark;
+  const baseBenchmark=rivalClosed(state)?Math.floor(normalBenchmark*(1-DUEL.bidDiscount)):normalBenchmark;
+  const benchmark=Math.max(1,baseBenchmark-Math.min(22,Math.floor(state.rivalDebt/4)));
   const supply=seasonSupply(GOODS[key],state.day);
   const retailPrice=Math.ceil(GOODS[key].price*1.5)*(GOODS[key].term&&!supply.inSeason?3:1);
   const retailLimit=blocked&&key==='fish'?2:supply.retailLimit;
@@ -123,13 +128,6 @@ export function nextArrival(state) {
 }
 
 const courseOrder = job => job.sequence??job.course;
-const tableRank = table => table.banquet==='royal'?3:table.visit?2:table.banquet||table.signature?1:0;
-export function masterTarget(state,tableId) {
-  return state.jobs.filter(job=>!job.master&&['raw','prep','ready','cook'].includes(job.stage)
-    &&(!tableId||tableId===job.table)&&orderTable(state,job)?.status==='waiting')
-    .sort((a,b)=>tableRank(orderTable(state,b))-tableRank(orderTable(state,a))
-      ||Number(b.stage==='cook')-Number(a.stage==='cook')||courseOrder(a)-courseOrder(b))[0];
-}
 
 function newTable(state, index, booking=false) {
   const guestKeys = Object.keys(GUESTS);
@@ -180,6 +178,7 @@ function newTable(state, index, booking=false) {
   total+=premium;
   if (booking) state.arrivals++;
   const table = { id:'t'+(++state.seq),number:state.arrivals, guest, visit, critic, patience, deadline:state.elapsed+patience, status:'waiting', total, scores:[], served:0 };
+  if (ordinaryWave) table.menuUntil=moment(state.elapsed,MENU_SECONDS);
   if (encounter) table.encounter=encounter;
   if (signature) Object.assign(table,{signature:signature.id,premium});
   state.tables.push(table);
@@ -187,7 +186,36 @@ function newTable(state, index, booking=false) {
     state.jobs.push({ id:'j'+(++state.seq), table:table.id, recipe:recipe.id, course:recipe.course, stage:'raw' });
   }
   note(state,signature?'贵客为「'+signature.name+'」慕名包桌，席金 '+premium+' 元。':
-    (encounter?ENCOUNTERS[encounter].name+' · ':'')+'第 '+table.number+' 桌入座，点了 '+ selections.length+' 道菜。',signature?'good':'service');
+    (encounter?ENCOUNTERS[encounter].name+' · ':'')+'第 '+table.number+' 桌入座，'+(ordinaryWave?'正在看菜牌。':'已点 '+selections.length+' 道菜。'),signature?'good':'service');
+}
+
+const stockEnough=(stock,recipe)=>Object.entries(needs(recipe)).every(([good,count])=>stock[good]>=count);
+export const readingMenu=(state,table)=>table?.status==='waiting'&&state.elapsed<table.menuUntil;
+
+function appendOrder(state,table,recipe) {
+  const earlier=state.jobs.filter(job=>job.table===table.id);
+  const sequence=Math.max(-1,...earlier.map(courseOrder))+1;
+  state.jobs.push({id:'j'+(++state.seq),table:table.id,recipe:recipe.id,course:recipe.course,sequence,stage:'raw'});
+  table.total+=recipe.price;
+}
+
+function spreadPraise(state,source,recipe) {
+  const neighbor=neighboringTables(state,source).find(table=>!table.added&&GUESTS[table.guest].budget+35>=table.total+recipe.price&&
+    salesAppeal(recipe,table,state.day)>=59&&!state.jobs.some(job=>job.table===table.id&&job.recipe===recipe.id));
+  if (!neighbor||!recipe.enabled||!stockEnough(banquetStock(state),recipe)) return;
+  appendOrder(state,neighbor,recipe);
+  neighbor.added=true;
+  neighbor.worthTip=(neighbor.worthTip??0)+.09;
+  neighbor.deadline=moment(neighbor.deadline,8);
+  note(state,tableName(neighbor)+'闻香加点「'+recipe.name+'」，结席另给赏钱。','good');
+}
+
+function spreadComplaint(state,source) {
+  for (const table of neighboringTables(state,source)) {
+    table.concern=true;
+    table.deadline=moment(table.deadline,-7);
+  }
+  if (neighboringTables(state,source).length) note(state,'邻桌听见抱怨，耐心各减 7 秒。可奉赠碟或免单止住议论。','warn');
 }
 
 function seatBanquet(state) {
@@ -262,7 +290,7 @@ function serve(state,job,plate) {
   const {fire}=plateHeat(job,state.elapsed);
   const result = quality(recipe,{day:state.day,freshness:job.fresh,cut:job.cut,fire,plate,wokBonus:job.master?12:job.toss?.boost??0},table.guest);
   if (contract?.perfection) result.fire=fire;
-  if (job.fireFault==='生腥'||job.scorch>=75) Object.assign(result,{score:Math.min(result.score,56),grade:'凡品'});
+  if (job.fireFault==='生腥'||job.scorch>=48||job.fire<=58&&job.fireFault==='焦苦') Object.assign(result,{score:Math.min(result.score,56),grade:'凡品'});
   job.stage='served';
   job.result=result;
   table.scores.push(result.score);
@@ -273,8 +301,10 @@ function serve(state,job,plate) {
   note(state,recipe.name+'出了'+tableName(table)+' · '+result.grade+' '+result.score+' 分。','service');
   if (result.score<57) {
     loseTable(state,table,'嫌'+(job.fireFault?'菜有'+job.fireFault+'味':'菜不入味'));
+    if (job.fireFault) spreadComplaint(state,table);
     return;
   }
+  if (result.score>=92||state.streak>=3&&state.streak%3===0) spreadPraise(state,table,recipe);
   if (contract) {
     if (table.lastDishAt!==undefined) table.intervals.push(state.elapsed-table.lastDishAt);
     table.lastDishAt=state.elapsed;
@@ -308,7 +338,8 @@ function serve(state,job,plate) {
     return;
   }
   state.ledger.premiums+=table.premium??0;
-  if (score>=88) book(state,'tips',round(table.total*.12));
+  const extras=(score>=88?.12:0)+(table.worthTip??0);
+  if (extras) book(state,'tips',round(table.total*extras));
   reputation(state,score>=91 ? 4 : score>=81 ? 2 : score>=69 ? 1 : -.5);
   if (table.critic) note(state,'那桌挑刺的食客结了账，丰泰楼无话可说。','good');
   if (table.visit) {
@@ -321,12 +352,12 @@ function serve(state,job,plate) {
   }
 }
 
-const moment = (elapsed,seconds) => round(elapsed+seconds,8);
 const due = (state,at) => at<=state.elapsed;
 const grade = (state,job,station) => kitchenGrade(state.seed,state.day,job,station);
 const stoveHelper = (state,job,station) => {
-  const expert=canUseStaff(state,'stove')?.key;
-  return station===1||(job.table===state.priorityTable&&orderTable(state,job)?.banquet==='royal')?expert??null:null;
+  const expert=state.staff.find(m=>m.key==='zhou'&&['stove-one','stove','stove-three'].includes(m.role));
+  if (!expert) return null;
+  return ['stove-one','stove','stove-three'][station]===expert.role||(job.table===state.priorityTable&&orderTable(state,job)?.banquet==='royal')?expert.key:null;
 };
 
 function automaticJobs(state,dt) {
@@ -341,9 +372,12 @@ function automaticJobs(state,dt) {
       Object.assign(job,{stage:'ready',cut});
     }
     if (job.stage==='cook') {
-      const method=METHODS[recipeFor(state,job).method];
-      job.dose=due(state,job.cookUntil)?Math.max(job.dose,method.ideal):round(job.dose+dt,8);
-      if (due(state,job.cookUntil)) {
+      const recipe=recipeFor(state,job),method=METHODS[recipe.method];
+      Object.assign(job,integrateFire(job,dt,method));
+      if (job.manual&&due(state,job.rescueAt)) {
+        finishFire(job,recipe,state.elapsed,false,true);
+        note(state,recipe.name+'险些干烧，帮厨强撤 · '+job.fire+' 火候。','warn');
+      } else if (!job.manual&&due(state,job.cookUntil)) {
         job.helper=stoveHelper(state,job,job.station)??job.helper;
         Object.assign(job,{stage:'plate',heldAt:state.elapsed,fire:grade(state,job,'cook')});
       }
@@ -355,7 +389,7 @@ function automaticJobs(state,dt) {
 }
 
 function queue(state,stage) {
-  return state.jobs.filter(job=>job.stage===stage&&orderTable(state,job)?.status==='waiting')
+  return state.jobs.filter(job=>job.stage===stage&&orderTable(state,job)?.status==='waiting'&&!readingMenu(state,orderTable(state,job)))
     .sort((a,b)=>{
       const at=orderTable(state,a),bt=orderTable(state,b);
       return Number(b.table===state.priorityTable)-Number(a.table===state.priorityTable)
@@ -401,14 +435,18 @@ function dispatchKitchen(state) {
       break;
     }
   }
-  const stationOrder=canUseStaff(state,'stove')?[1,0,2]:[0,1,2];
+  const stationsByRole=['stove-one','stove','stove-three'];
+  const stationed=stationsByRole.findIndex(role=>canUseStaff(state,role));
+  const stationOrder=[0,1,2].sort((a,b)=>Number(b===stationed)-Number(a===stationed));
   const stations=stationOrder.filter(station=>station<stoveCount(state)&&!activeAt(state,'cook',station));
   for (const station of stations) {
     const job=queue(state,'ready').find(item=>due(state,startWindow(state,item,passTime)));
     if (!job) break;
     const method=METHODS[recipeFor(state,job).method];
-    Object.assign(job,{stage:'cook',station,helper:stoveHelper(state,job,station),heat:method.heat,dose:0,scorch:0,
-      cookUntil:moment(state.elapsed,method.ideal)});
+    const helper=stoveHelper(state,job,station);
+    const timing=roll(state.seed,`${state.day}:${job.id}:hands`);
+    const dose=helper?method.ideal:timing<.16?method.min*.94:timing>.87?method.max+.2:method.ideal*(.95+timing*.1);
+    Object.assign(job,{stage:'cook',station,helper,heat:method.heat,dose:0,scorch:0,cookUntil:moment(state.elapsed,dose)});
   }
 }
 
@@ -416,10 +454,10 @@ function runService(state,end) {
   advanceTick(state,0);
   while (state.phase==='service'&&state.elapsed<end) {
     const times=[end,nextArrival(state)??Infinity,SERVICE_END];
-    for (const table of state.tables) if (table.status==='waiting') times.push(table.deadline);
+    for (const table of state.tables) if (table.status==='waiting') times.push(table.deadline,table.menuUntil);
     for (const job of state.jobs) {
       if (job.stage==='prep') times.push(job.until);
-      if (job.stage==='cook') times.push(job.cookUntil);
+      if (job.stage==='cook') times.push(job.manual?job.rescueAt:job.cookUntil);
       if (job.stage==='plate'&&job.passUntil) times.push(job.passUntil);
     }
     if (state.jobs.filter(job=>job.stage==='cook').length<stoveCount(state)) {
@@ -438,31 +476,58 @@ function declineDuel(state) {
 }
 
 function settleDuel(state) {
-  if (state.duel?.status!=='accepted') return;
-  const scores=state.tables.filter(table=>table.status==='paid').flatMap(table=>table.scores);
-  const player=Math.max(0,...scores);
-  const rival=86+Math.floor(roll(state.seed,state.day+'-duel')*9);
+  const {player:home,rival:opponent}=state.duel;
+  const player=home.result.score;
+  const rival=opponent.result.score;
   const won=player>rival;
-  state.duel={status:won?'won':'lost',player,rival};
+  state.duel={status:won?'won':'lost',player,rival,home,opponent};
   if (won) {
     book(state,'duelPrize',DUEL.prize);
     reputation(state,DUEL.reputation);
     state.rivalQuietUntil=state.day+DUEL.closedDays;
+    if (!state.recipes.some(recipe=>recipe.id==='duel-secret')) {
+      state.recipes.push({...opponent.recipe,id:'duel-secret',name:'丰泰秘制'+GOODS[opponent.recipe.main].name,enabled:false});
+      note(state,'丰泰总厨赠了一纸秘方，已收入菜牌。','good');
+    } else {
+      addLot(state,opponent.recipe.main,3,100,0,.8);
+      note(state,'评委签发独家供货契，赠上等'+GOODS[opponent.recipe.main].name+'三份。','good');
+    }
   }
   const result=won?'夺得彩头 ¥'+DUEL.prize+'。丰泰楼闭门整顿两日。':'丰泰楼守住榜首，押金已结。';
   note(state,'斗菜揭榜 · 本楼 '+player+' 对 '+rival+'。'+result,won?'good':'warn');
+  closeBooks(state);
 }
 
-function settle(state) {
+function closeBooks(state) {
   state.phase='night';
   state.closing=false;
   book(state,'wages',state.staff.reduce((n,m)=>n+STAFF[m.key].salary,0));
   book(state,'rent',BASE_COST+(state.expanded?EXPANSION.upkeep:0));
-  settleDuel(state);
   state.won ||= state.gold && state.cash>=1500 && state.rep>=78;
   state.history.unshift({day:state.day,net:netCash(state.ledger),cash:state.cash,rep:state.rep,...state.ledger});
   state.history.length=Math.min(state.history.length,30);
   note(state,'收市结账。今日现金流 ¥'+netCash(state.ledger)+'，结账 '+state.ledger.tables+' 桌。','good');
+}
+
+function settle(state) {
+  if (state.duel?.status!=='accepted') return closeBooks(state);
+  const brief=duelBrief(state.day);
+  state.phase='duel';
+  state.duel={status:'playing',brief,elapsed:0,player:null,rival:rivalContest(brief,state)};
+  note(state,'城南斗菜台已清场。同题 · '+brief.title+'。','service');
+}
+
+function finishTrial(state,forced=false) {
+  const {recipe,job,guest,elapsed}=state.trial;
+  finishFire(job,recipe,elapsed,false,forced);
+  const sample=judgeCraft(recipe,job,state.day,guest);
+  if (sample.score>=57) {
+    if (signaturePremium(sample.score)) recipe.signature={day:state.day,score:sample.score,profile:sample.profile,guest};
+    state.recipes.push(recipe);
+  }
+  state.trial=null;
+  note(state,recipe.name+'盲试 · '+sample.grade+' '+sample.score+' 分。',sample.score>=83?'good':'info');
+  return {recipe,sample,guest};
 }
 
 function advanceTick(state,dt) {
@@ -495,7 +560,7 @@ function nextDay(state) {
   state.day++;
   state.phase='morning';
   state.elapsed=0;
-  Object.assign(state,{masterAt:0,rushAt:0,priorityTable:null,streak:0});
+  Object.assign(state,{masterAt:0,focusUntil:0,rushAt:0,priorityTable:null,streak:0,basketChecks:0,trial:null});
   state.arrivals=0;
   state.signatureAttempted=false;
   state.banquet=null;
@@ -504,7 +569,7 @@ function nextDay(state) {
   state.jobs=[];
   state.ledger=newLedger();
   state.market=marketFor(state.day,state.seed);
-  state.scouted=false;
+  state.rivalDebt=Math.floor(state.rivalDebt/2);
   state.rivalChoice='';
   const expired=state.stock.filter(lot=>!freshness(lot,state.day));
   state.stock=state.stock.filter(lot=>freshness(lot,state.day));
@@ -525,10 +590,25 @@ export function transition(previous, action) {
   const morning=state.phase==='morning', service=state.phase==='service';
   const {type,key,id}=action;
   const fail = message => unchanged(previous,message);
-  let sound, message;
+  let sound, message, tasting;
   switch (type) {
     case 'tick':
     case 'fast-forward': {
+      if (type==='tick'&&Number.isFinite(action.dt)&&action.dt>0) {
+        if (state.phase==='duel'&&state.duel?.player) {
+          advanceContest(state.duel,action.dt,state.day);
+          if (state.duel.player.result&&state.duel.rival.result) { settleDuel(state); sound='bell'; }
+          break;
+        }
+        if (morning&&state.trial) {
+          const {job,recipe}=state.trial;
+          const end=Math.min(job.rescueAt,moment(state.trial.elapsed,action.dt));
+          Object.assign(job,integrateFire(job,end-state.trial.elapsed,METHODS[recipe.method]));
+          state.trial.elapsed=end;
+          if (end>=job.rescueAt) { tasting=finishTrial(state,true); sound='dry-pan'; }
+          break;
+        }
+      }
       if (!service) return unchanged(previous);
       if (type==='tick'&&(!Number.isFinite(action.dt)||action.dt<=0)) return unchanged(previous);
       const end=type==='fast-forward'?Infinity:moment(state.elapsed,Math.min(action.dt*state.speed,1200));
@@ -536,17 +616,45 @@ export function transition(previous, action) {
       if (state.phase==='night'||(previous.banquet?.status==='reserved'&&state.banquet?.status==='seated')) sound='bell';
       break;
     }
-    case 'bid': {
+    case 'market-inspect': {
+      const lot=state.market[key];
+      if (!morning||!Object.hasOwn(GOODS,key)||lot?.status!=='open'||lot.inspected||state.basketChecks>=INSPECTION_LIMIT) return fail('晨市单筐只验一次，每日可查三筐。');
+      lot.inspected=true;
+      state.basketChecks++;
+      message=basketClue(key,basketQuality(state.seed,state.day,key,lot.fresh).grade);
+      sound='inspect';
+      break;
+    }
+    case 'bid':
+    case 'bid-step': {
       const lot=offer(state,key), bid=round(Number(action.bid));
+      const move=action.move??'raise';
       if (!morning || lot?.status!=='open') return fail('本档当前无法竞价。');
-      if (!Number.isFinite(bid) || bid<lot.opening || bid>state.cash) return fail('请输入起拍价以上、账房余额以内的报价。');
-      const won=bid>lot.benchmark;
-      Object.assign(state.market[key],{status:won?'won':'lost',bid,settled:{qty:lot.qty,opening:lot.opening,benchmark:lot.benchmark}});
-      if (won) {
-        book(state,'purchases',bid);
-        addLot(state,key,lot.qty,lot.fresh,bid/lot.qty);
+      const floor=lot.auction?lot.auction.rival+1:lot.opening;
+      if (!['raise','cap','drop'].includes(move)||move==='drop'&&!lot.auction) return fail('请先出一手初价。');
+      if (move!=='drop'&&(!Number.isFinite(bid)||bid<floor||bid>state.cash)) return fail('请输入至少 ¥'+floor+' 且在账房余额以内的报价。');
+      const result=haggle(lot,bid,move,!rivalClosed(state));
+      const entry=state.market[key];
+      if (result.status==='open') {
+        entry.auction=result;
+        message='第 '+result.round+' 手 · 丰泰楼'+result.response+'，报 ¥'+result.rival+'。';
+        sound='bid-call';
+        break;
       }
-      message=won?'拍得 '+lot.qty+' 份'+GOODS[key].name+'。':'对手以 ¥'+lot.benchmark+' 拍走'+GOODS[key].name+'。';
+      const won=result.status==='won';
+      const basket=basketQuality(state.seed,state.day,key,lot.fresh);
+      Object.assign(entry,{status:result.status,bid:result.bid,rounds:result.round,settled:{qty:lot.qty,opening:lot.opening,benchmark:lot.benchmark}});
+      delete entry.auction;
+      if (won) {
+        book(state,'purchases',result.bid);
+        addLot(state,key,lot.qty,basket.fresh,result.bid/lot.qty,basket.decay);
+        if (basket.gift) addLot(state,key,basket.gift,basket.fresh,0,basket.decay);
+        message='拍下 '+lot.qty+' 份'+GOODS[key].name+' · 入库鲜度 '+basket.fresh+'%。'+(basket.gift?'摊主另赠一份。':'');
+      } else {
+        const trap=move==='drop'&&lot.inspected&&basket.grade==='stale'&&result.bid>=lot.opening;
+        if (trap) state.rivalDebt=Math.min(160,state.rivalDebt+Math.max(16,Math.ceil(result.bid*.35)));
+        message=trap?'丰泰楼接下陈筐 · 此后几档跟价转弱。':'丰泰楼以 ¥'+result.bid+' 成交。';
+      }
       note(state,message,won?'good':'warn');
       sound=won?'coin':'knock';
       break;
@@ -561,13 +669,6 @@ export function transition(previous, action) {
       sound='coin';
       break;
     }
-    case 'scout':
-      if (!morning || state.scouted || state.cash<18) return fail('今日无法再打听盘口。');
-      state.scouted=true;
-      book(state,'defense',18);
-      note(state,'鱼栏伙计捎来今日各档同行底价。');
-      sound='coin';
-      break;
     case 'defend': {
       const rival = rivalToday(state);
       const choice = rival?.actions?.find(item=>item[0]===key);
@@ -587,7 +688,7 @@ export function transition(previous, action) {
         if (state.cash<DUEL.stake) return fail('账房银钱不足以支付斗菜押金。');
         book(state,'duelStake',DUEL.stake);
         state.duel={status:'accepted'};
-        note(state,'已押 ¥'+DUEL.stake+' 接下斗菜战帖，收市揭晓暗标。','good');
+        note(state,'已押 ¥'+DUEL.stake+' 接下斗菜战帖，收市登上双灶斗菜台。','good');
         sound='coin';
       } else declineDuel(state);
       break;
@@ -600,7 +701,8 @@ export function transition(previous, action) {
       break;
     case 'assign': {
       const member=state.staff.find(m=>m.key===key);
-      if (!morning || !member || !Object.hasOwn(STAFF_ROLES,action.role) || action.role==='stove'&&!STAFF[key].auto) return fail('晨间才能排班；二灶需掌灶厨师。');
+      if (!morning || !member || !Object.hasOwn(STAFF_ROLES,action.role) || (action.role.startsWith('stove')&&!STAFF[key].auto)
+        ||(action.role==='stove-three'&&!state.expanded)) return fail('晨间才能排班，副灶需掌灶厨师。');
       for (const m of state.staff) if (m.role===action.role) m.role='off';
       member.role=action.role;
       break;
@@ -645,13 +747,13 @@ export function transition(previous, action) {
       break;
     case 'menu': {
       const recipe=state.recipes.find(r=>r.id===id);
-      if (service || !recipe || REGIONS[recipe.region].unlock>state.day) return fail('该菜谱暂不可调整。');
+      if (service || state.phase==='duel' || !recipe || REGIONS[recipe.region].unlock>state.day) return fail('该菜谱暂不可调整。');
       if (recipe.enabled&&state.banquet?.status==='reserved'&&state.banquet.menu.includes(id)) return fail('这道菜已订入听雨轩，退帖后才能撤牌。');
       recipe.enabled=!recipe.enabled;
       break;
     }
     case 'research': {
-      if (!morning || state.cash<16) return fail('试菜需 ¥16，且只可在清晨进行。');
+      if (!morning || state.cash<16||state.trial) return fail('试烹需 ¥16，且清晨一次只开一口小灶。');
       const recipe=cleanRecipe(action.recipe,state.day,'custom'+(state.seq+1));
       if (!recipe) return fail('请填写菜名、价目并选择已解锁的菜系。');
       if (state.banquet?.status==='reserved') {
@@ -664,27 +766,59 @@ export function transition(previous, action) {
       state.ledger.foodCost+=supply.cost;
       state.stock=supply.lots;
       state.seq++;
-      state.recipes.push(recipe);
       const guest=Object.hasOwn(GUESTS,action.guest)?action.guest:'gourmet';
-      const sample=quality(recipe,{day:state.day,freshness:supply.freshness,cut:95,fire:98,plate:96},guest);
-      if (signaturePremium(sample.score)) {
-        recipe.signature={day:state.day,score:sample.score,profile:sample.profile,guest};
-        note(state,'「'+recipe.name+'」入选招牌菜榜。','good');
+      const job={fresh:supply.freshness,cut:95};
+      beginManual(job,recipe,0);
+      state.trial={recipe,guest,job,elapsed:0};
+      sound='sizzle';
+      break;
+    }
+    case 'trial-step': {
+      if (!morning||!state.trial) return fail('请先备好小灶一盘。');
+      const {job,recipe,elapsed}=state.trial;
+      if (action.move==='pull') {
+        tasting=finishTrial(state);
+        sound='lab-reveal';
+      } else {
+        message=intervene(job,recipe,elapsed,action);
+        if (!message) return fail('小灶当前不能这样操作。');
+        sound=action.move==='toss'?'toss':action.move==='pour'?'simmer':'heat-click';
       }
-      message='试菜完成 · '+sample.grade+' '+sample.score+' 分。';
-      note(state,recipe.name+'研发完成 · '+sample.grade+' '+sample.score+' 分。','good');
+      break;
+    }
+    case 'duel-start': {
+      const duel=state.duel;
+      if (state.phase!=='duel'||duel.player||!duel.brief.methods.includes(action.method)||!Object.hasOwn(SEQUENCES,action.sequence)||!Object.hasOwn(SEASONINGS,action.season)) return fail('选好本场允许的技法、调料与投料时机。');
+      duel.player={recipe:competitionRecipe(duel.brief,action.method,action.sequence,action.season),job:{stage:'prep',at:0,fresh:96}};
       sound='bell';
+      break;
+    }
+    case 'duel-step': {
+      const duel=state.duel;
+      if (state.phase!=='duel'||!duel.player||duel.player.result) return fail('你这一盘尚未开始或已送审。');
+      const {job,recipe}=duel.player;
+      if (action.move==='chop') {
+        message=chop(job,recipe,duel.elapsed);
+        if (job.stage==='ready') beginManual(job,recipe,duel.elapsed);
+      } else if (action.move==='pull'&&job.stage==='cook') {
+        finishFire(job,recipe,duel.elapsed);
+        duel.player.result=judgeContest(recipe,job,state.day);
+        message='本楼菜盘已交评审。';
+      } else message=intervene(job,recipe,duel.elapsed,action);
+      if (!message) return fail('这一手还未到时机。');
+      sound=action.move==='chop'?'chop':action.move==='toss'?'toss':action.move==='pull'?'serve':'heat-click';
+      if (duel.player.result&&duel.rival.result) settleDuel(state);
       break;
     }
     case 'price': {
       const recipe=state.recipes.find(r=>r.id===id), value=Number(action.price);
-      if (service || !recipe || REGIONS[recipe.region].unlock>state.day || !Number.isInteger(value) || value<8 || value>168) return fail('请在非营业时段设定 ¥8–168 的整数菜价。');
+      if (service || state.phase==='duel' || !recipe || REGIONS[recipe.region].unlock>state.day || !Number.isInteger(value) || value<8 || value>168) return fail('请在非营业时段设定 ¥8–168 的整数菜价。');
       recipe.price=value;
       message='价目已重新挂牌。';
       break;
     }
     case 'open':
-      if (!morning || !state.recipes.some(r=>r.enabled && REGIONS[r.region].unlock<=state.day)) return fail('请至少挂出一道菜。');
+      if (!morning || state.trial || !state.recipes.some(r=>r.enabled && REGIONS[r.region].unlock<=state.day)) return fail('请先完成小灶试烹，并挂出至少一道菜。');
       if (rivalToday(state)?.type==='duel'&&!state.duel) declineDuel(state);
       if (rivalToday(state)?.type==='poach' && !state.rivalChoice && state.staff.length) {
         const target=state.staff.toSorted((a,b)=>STAFF[b.key].hire-STAFF[a.key].hire)[0];
@@ -701,23 +835,110 @@ export function transition(previous, action) {
       if (state.speed===action.speed) return unchanged(previous);
       state.speed=action.speed;
       break;
-    case 'master': {
-      const job=service&&masterTarget(state,id);
-      if (!job||state.elapsed<state.masterAt) return fail('没有可掌勺的新菜，或掌勺尚在冷却。');
-      job.master=true;
-      job.scorch=0;
+    case 'master':
+    case 'focus': {
+      if (!service||!state.tables.some(t=>t.status==='waiting')||state.elapsed<state.masterAt) return fail('入神尚在调息，或堂口没有客桌。');
+      state.focusUntil=moment(state.elapsed,FOCUS_SECONDS);
       state.masterAt=moment(state.elapsed,MASTER_COOLDOWN);
-      message='食神亲制 · '+recipeFor(state,job).name+'，火候 100，镬气加成。';
+      for (const job of state.jobs.filter(j=>j.stage==='cook'&&j.manual)) {
+        const method=METHODS[recipeFor(state,job).method];
+        if (stoveStatus(job,method).phase!=='warning'||job.id===id) continue;
+        job.scorch=Math.max(0,job.scorch-19);
+        job.heat=1;
+        armFire(job,method,state.elapsed);
+      }
+      message='食神入神 · 7 秒内刀口与起锅窗口放宽，险灶已降火。';
       note(state,message,'good');
-      sound='toss';
+      sound='master';
       break;
     }
-    case 'spark': {
+    case 'chop':
+    case 'stove-heat':
+    case 'toss':
+    case 'pour':
+    case 'pull':
+    case 'fast-pass': {
       const job=service&&state.jobs.find(item=>item.id===id);
-      if (!job||!sparkWindow(job,recipeFor(state,job),state.elapsed)) return fail('这道菜当前无法点睛，帮厨会照常掌灶。');
-      job.sparked=true;
-      job.toss={timing:'clean',boost:8};
-      sound='spark';
+      if (!job||orderTable(state,job)?.status!=='waiting') return fail('菜签已经离开这个工位。');
+      const recipe=recipeFor(state,job),focus=state.elapsed<state.focusUntil;
+      if (type==='chop') {
+        message=chop(job,recipe,state.elapsed,focus);
+        if (!message) return fail('等游标回到金区再落下一刀。');
+        sound='chop';
+      } else if (type==='pull'&&job.stage==='cook') {
+        finishFire(job,recipe,state.elapsed,focus);
+        message=recipe.name+' · '+(job.fireFault||'已起锅')+' · 火候 '+job.fire;
+        sound=job.fireFault?'dry-pan':'serve';
+      } else if (type==='fast-pass'&&job.stage==='plate'&&canPlate(state,job)) {
+        const hot=plateHeat(job,state.elapsed).seconds<=Math.max(0,job.manual?2.4:4);
+        if (hot) job.quick=true;
+        serve(state,job,hot?98:87);
+        message=hot?'趁热封香，已亲手上桌。':'已快传。离火太久，余温无法补回。';
+        sound='serve';
+      } else {
+        message=intervene(job,recipe,state.elapsed,{move:type==='stove-heat'?'heat':type,heat:action.heat},focus);
+        if (!message) return fail('当前没到这一步，或本锅次数已用完。');
+        sound=type==='toss'?'toss':type==='pour'?'simmer':'heat-click';
+      }
+      dispatchKitchen(state);
+      break;
+    }
+    case 'recommend': {
+      const table=service&&state.tables.find(t=>t.id===id);
+      const recipe=state.recipes.find(r=>r.id===action.recipe);
+      if (!readingMenu(state,table)||table.recommended||!recipe?.enabled) return fail('只可向正在看牌的散客力荐一次。');
+      const replaced=state.jobs.find(job=>job.table===table.id&&job.course===recipe.course&&job.stage==='raw');
+      const removed=replaced&&recipeFor(state,replaced);
+      const stock=banquetStock(state);
+      if (removed) for (const [good,qty] of Object.entries(needs(removed))) stock[good]+=qty;
+      if (!stockEnough(stock,recipe)) return fail('这道菜的可用冷库食材不足。');
+      table.recommended=true;
+      const appeal=salesAppeal(recipe,table,state.day);
+      const accepted=appeal>=64&&table.total-(removed?.price??0)+recipe.price<=GUESTS[table.guest].budget+22;
+      if (accepted) {
+        if (replaced) {
+          replaced.recipe=recipe.id;
+          table.total+=recipe.price-removed.price;
+        } else appendOrder(state,table,recipe);
+        table.worthTip=(table.worthTip??0)+.12;
+        table.deadline=moment(table.deadline,6);
+        message=tableName(table)+'采纳力荐 · 赏钱加成，耐心 +6 秒。';
+      } else {
+        table.deadline=moment(table.deadline,-9);
+        if (appeal<51&&replaced&&state.jobs.filter(job=>job.table===table.id).length>1) {
+          state.jobs=state.jobs.filter(job=>job!==replaced);
+          table.total-=removed.price;
+        }
+        message=tableName(table)+'婉拒力荐 · 耐心 −9 秒。';
+      }
+      table.menuUntil=state.elapsed;
+      note(state,message,accepted?'service':'warn');
+      dispatchKitchen(state);
+      sound=accepted?'bell':'knock';
+      break;
+    }
+    case 'gift-tea':
+    case 'apologize': {
+      const table=service&&state.tables.find(t=>t.id===id&&t.status==='waiting'&&!t.banquet&&t.concern);
+      if (!table||table.comforted) return fail('请先选有疑虑的邻桌，每桌安抚一次。');
+      if (type==='gift-tea') {
+        const side={main:'greens',side:'tofu'};
+        if (!stockEnough(banquetStock(state),side)) return fail('赠碟需要一份菜蔬和一份豆腐。');
+        const supply=withdraw(state.stock,side,state.day,state.elapsed,state.rotation);
+        state.stock=supply.lots;
+        state.ledger.foodCost+=supply.cost;
+        table.deadline=moment(table.deadline,14);
+      } else {
+        table.total=0;
+        table.waived=true;
+        table.deadline=moment(table.deadline,20);
+        reputation(state,1);
+      }
+      table.concern=false;
+      table.comforted=true;
+      message=tableName(table)+(type==='gift-tea'?'获茶与赠碟，议论已平。':'获免单致歉，议论已平。');
+      note(state,message,'good');
+      sound='tea';
       break;
     }
     case 'rush':
@@ -758,5 +979,5 @@ export function transition(previous, action) {
     note(state,'御赐碑文「天下食神 · 一品名楼」，望江名楼自此载入城志。','good');
     sound='bell';
   }
-  return {state,sound,message};
+  return {state,sound,message,...(tasting?{tasting}:{})};
 }

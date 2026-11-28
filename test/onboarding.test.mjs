@@ -41,18 +41,22 @@ test('切页暂停可自动解开，手动和读档暂停在返回后保留',()=
   assert.equal(servicePause('night',market),null);
 });
 
-test('后厨只保留观察、倍速与统筹入口，恢复前不展示可用掌勺指令',()=>{
+test('后厨保留倍速与帮厨备援，暂停时冻结新实操入口',()=>{
   const state=live();
   const html=renderView(state,context());
   assert.match(html,/老铺帮厨/);
   assert.match(html,/一键快进收市/);
-  assert.match(html,/食神亲自掌勺/);
+  assert.match(html,/食神入神/);
+  assert.match(html,/主厨力荐/);
   assert.match(html,/加急此桌/);
   assert.match(html,/奉茶安抚/);
-  assert.doesNotMatch(html,/data-action="(?:prep|cut|cook|lift|plate|heat|toss)"|落刀|抢传/);
+  assert.doesNotMatch(html,/data-action="(?:prep|cut|cook|lift|plate|heat)"|落刀|抢传/);
   const halted=renderView(state,context('kitchen',{hold:'restored'}));
   assert.match(halted,/营业已暂停/);
   assert.match(halted,/class="btn primary" data-action="pause"[^>]*>继续营业/);
-  assert.match(halted,/data-action="master"[^>]* disabled/);
+  assert.match(halted,/data-action="focus"[^>]* disabled/);
+  const cooking=transition(state,{type:'tick',dt:9}).state;
+  assert.match(renderView(cooking,context()),/data-action="stove-heat"[^>]*[\s\S]*data-action="toss"/);
+  assert.match(renderView(cooking,context('kitchen',{hold:'manual'})),/data-action="pull"[^>]* disabled/);
   assert.doesNotMatch(dialogContents('help',state),/落刀|空格|Q \/ W/);
 });

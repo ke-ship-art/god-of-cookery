@@ -4,9 +4,10 @@ import { BANQUETS, COURSES, EXPANSION, GOODS, GUESTS, METHODS, RECIPES, REGIONS,
 import { banquetBlockers, banquetIngredients, banquetOutcome, banquetStock, banquetTip, checkBanquet, coronationProgress, defenseCost } from '../src/banquets.mjs';
 import { canPlate, createGame, houseName, marketFor, netCash, nextArrival, offer, recipeFor, rivalFor, signatureRecipes, stoveCount, transition, VERSION } from '../src/game.mjs';
 import { affinity, available, cleanRecipe, fireCutoff, fireDoseLimit, fireScore, flavor, freshness, integrateFire, quality, seasonalRecipe, seasonFor, seasonSupply, stoveStatus, withdraw } from '../src/model.mjs';
+import { trialResult } from '../test-support/cook.mjs';
 import { hydrateSave, loadProgress, saveProgress, SAVE_KEY } from '../src/save.mjs';
 
-const step = (s,type,args={}) => transition(s,{type,...args}).state;
+const step = (s,type,args={}) => type==='research'?trialResult(s,args).state:transition(s,{type,...args}).state;
 const freshGame = () => createGame(63829);
 const eventAt = day => {
   let s=freshGame();
@@ -77,25 +78,34 @@ test('迁移库存使用独立批次，筐龄决定鲜度，领料顺序可逆',
 test('公平竞价边界、同价落标、一次性结算与纯状态',()=>{
   const s=freshGame(),lot=offer(s,'fish');
   const copy=structuredClone(s);
-  assert.equal(step(s,'bid',{key:'fish',bid:lot.opening-1}),s);
-  assert.equal(step(s,'bid',{key:'fish',bid:s.cash+1}),s);
-  const lost=step(s,'bid',{key:'fish',bid:lot.benchmark});
+  assert.equal(step(s,'bid-step',{key:'fish',bid:lot.opening-1}),s);
+  assert.equal(step(s,'bid-step',{key:'fish',bid:s.cash+1}),s);
+  const first=step(s,'bid-step',{key:'fish',bid:lot.opening});
+  assert.equal(first.market.fish.status,'open');
+  assert.equal(first.cash,s.cash);
+  const rival=first.market.fish.auction.rival;
+  assert.equal(step(first,'bid-step',{key:'fish',bid:rival}),first);
+  const lost=step(first,'bid-step',{key:'fish',move:'drop'});
   assert.equal(lost.market.fish.status,'lost');
   assert.equal(lost.cash,s.cash);
   assert.equal(step(lost,'bid',{key:'fish',bid:lot.benchmark+1}),lost);
-  const won=step(s,'bid',{key:'fish',bid:lot.benchmark+1});
-  assert.equal(won.cash,s.cash-lot.benchmark-1);
-  assert.equal(won.stock.at(-1).qty,lot.qty);
+  const bid=Math.max(rival,lot.benchmark)+1;
+  const won=step(first,'bid-step',{key:'fish',bid,move:'cap'});
+  assert.equal(won.market.fish.status,'won');
+  assert.equal(won.cash,s.cash-bid);
+  assert.equal(won.stock[s.stock.length].qty,lot.qty);
   assert.deepEqual(s,copy);
 });
-test('盘问底价需银钱，零售限量并产生独立低鲜批次',()=>{
+test('验货消耗每日额度，零售限量并产生独立低鲜批次',()=>{
   let s=freshGame();
-  s=step(s,'scout');
-  assert.equal(s.cash,662);
+  s=step(s,'market-inspect',{key:'fish'});
+  assert.equal(s.basketChecks,1);
+  assert.equal(s.cash,680);
+  assert.equal(step(s,'market-inspect',{key:'fish'}),s);
   assert.equal(step(s,'scout'),s);
   const price=offer(s,'greens').retailPrice;
   s=step(s,'retail',{key:'greens',qty:6});
-  assert.equal(s.cash,662-6*price);
+  assert.equal(s.cash,680-6*price);
   assert.equal(s.stock.at(-1).initial,89);
   assert.equal(step(s,'retail',{key:'greens',qty:1}),s);
   assert.equal(step(s,'retail',{key:'pork',qty:.5}),s);
@@ -119,7 +129,9 @@ test('原创研发消耗用料与现金，挂牌、改价、营业保护',()=>{
 });
 test('基础流水线按 4.2 秒切配，工位独占，两炉可并行',()=>{
   let s=step(freshGame(),'open');
-  assert.equal(s.jobs[0].until,4.2);
+  assert.equal(s.jobs[0].stage,'raw');
+  s=step(s,'tick',{dt:s.tables[0].menuUntil});
+  assert.ok(Math.abs(s.jobs[0].until-s.jobs[0].at-4.2)<1e-7);
   s=step(s,'tick',{dt:4.2});
   assert.equal(s.jobs[0].stage,'cook');
   assert.equal(s.jobs[0].cut,86);
@@ -142,20 +154,23 @@ test('黄金五秒，慢煨文火和火候分数',()=>{
   const past=integrateFire({...start,heat:3},12,wok);
   assert.ok(fireScore(past.dose,past.scorch,wok)<42);
 });
-test('基础帮厨在理想窗口自动离火并开始装盘',()=>{
+test('基础帮厨按保底火候自行离火并开始装盘',()=>{
   let s=step(freshGame(),'open');
-  s=step(s,'tick',{dt:9.2});
+  s=step(s,'tick',{dt:8.2});
+  const off=s.jobs[0].cookUntil;
+  s=step(s,'tick',{dt:off-s.elapsed});
   const job=s.jobs[0];
   assert.equal(job.stage,'plate');
-  assert.equal(job.heldAt,9.2);
-  assert.equal(job.passUntil,12.4);
-  assert.ok(job.fire>=88&&job.fire<=92);
+  assert.equal(job.heldAt,off);
+  assert.ok(Math.abs(job.passUntil-off-3.2)<1e-5);
+  assert.ok(job.fire>=80&&job.fire<=87);
   assert.equal(job.scorch,0);
 });
 test('自动传菜按顺序重置耐心并结账',()=>{
   const initial=step(freshGame(),'open');
   assert.equal(canPlate(initial,initial.jobs[1]),false);
-  const first=step(initial,'tick',{dt:12.4});
+  const cooking=step(initial,'tick',{dt:8.2});
+  const first=step(cooking,'tick',{dt:cooking.jobs[0].cookUntil-cooking.elapsed+3.2});
   assert.equal(first.tables[0].served,1);
   assert.equal(first.tables[0].deadline,first.elapsed+first.tables[0].patience*.74);
   assert.equal(first.jobs[1].stage,'cook');
@@ -192,7 +207,8 @@ test('班底分别影响切配、掌灶和传菜时间及成色',()=>{
   s=step(s,'assign',{key:'chen',role:'pass'});
   s=step(s,'assign',{key:'zhou',role:'stove'});
   s=step(s,'open');
-  assert.equal(s.jobs[0].until,STAFF.lin.prep);
+  s=step(s,'tick',{dt:s.tables[0].menuUntil});
+  assert.equal(s.jobs[0].until-s.jobs[0].at,STAFF.lin.prep);
   s=step(s,'tick',{dt:STAFF.lin.prep});
   assert.equal(s.jobs[0].station,1);
   assert.ok([81,72].includes(s.jobs[0].cut));
@@ -242,7 +258,7 @@ test('暗访全席及格授牌，授牌后增加一席，达到城南名店条�
   s=step(s,'tick',{dt:53.1-s.elapsed});
   const visitor=s.tables.find(t=>t.visit);
   assert.ok(visitor);
-  s=step(s,'master',{id:visitor.id});
+  s=step({...s,staff:[{key:'zhou',role:'stove-one'},{key:'chen',role:'pass'}]},'rush',{id:visitor.id});
   s=completeTable(s,visitor);
   assert.equal(s.gold,true);
   assert.equal(s.inspections,1);
@@ -264,7 +280,7 @@ test('隔夜老化和报废、解锁、新一日重置档口',()=>{
   assert.equal(s.market.fish.status,'open');
 });
 test('当前版本可原样恢复营业中的灶、计时、库存和账目',()=>{
-  const s=step(step(freshGame(),'open'),'tick',{dt:7});
+  const s=step(step(freshGame(),'open'),'tick',{dt:9});
   assert.ok(s.jobs.some(job=>job.stage==='cook'));
   const restored=hydrateSave(JSON.parse(JSON.stringify(s)));
   assert.deepEqual(restored,s);
@@ -374,17 +390,18 @@ test('自动传菜跳过乱序菜，并保持正在装盘的菜不被抢占',()=
   const [first,late]=s.jobs;
   Object.assign(late,{stage:'plate',fresh:99,cut:86,fire:91,heldAt:0});
   assert.equal(step(s,'tick',{dt:1}).jobs[1].passUntil,undefined);
-  const plated=step(s,'tick',{dt:9.2});
+  const on=step(s,'tick',{dt:8.2});
+  const plated=step(on,'tick',{dt:on.jobs[0].cookUntil-on.elapsed});
   assert.ok(plated.jobs[0].passUntil);
   assert.equal(plated.jobs[1].passUntil,undefined);
-  assert.equal(step(plated,'tick',{dt:5}).jobs[1].passUntil,15.6);
+  assert.ok(Math.abs(step(plated,'tick',{dt:5}).jobs[1].passUntil-plated.jobs[0].passUntil-3.2)<1e-5);
 });
 test('绝味与传世珍馐保留试菜实测图谱和分数，低于门槛不入榜',()=>{
   let s=step(freshGame(),'research',{recipe:{...RECIPES[0],name:'椒香新谱'},guest:'office'});
   const first=s.recipes.at(-1);
-  assert.deepEqual(first.signature,{day:1,score:91,profile:[51,42,48,61,66,88,79],guest:'office'});
+  assert.deepEqual(first.signature,{day:1,score:91,profile:[51,42,48,61,66,89,80],guest:'office'});
   s=step(s,'research',{recipe:{...RECIPES[0],name:'双味斑',main:'fish',side:'fish',salt:2,sweet:4,acid:2,oil:1},guest:'gourmet'});
-  assert.equal(s.recipes.at(-1).signature.score,92);
+  assert.equal(s.recipes.at(-1).signature.score,93);
   assert.equal(s.recipes.at(-1).image,'grouper');
   s=step(s,'research',{recipe:{...RECIPES[0],name:'试味失败',region:'粤菜',salt:10,sweet:10,acid:10,oil:10,season:'pepper'},guest:'wellness'});
   assert.equal(s.recipes.at(-1).signature,undefined);
@@ -702,7 +719,13 @@ function royalService() {
 
 function cookRoyalMenu(state,underheat=false) {
   const room=state.tables.find(table=>table.banquet==='royal');
-  if (!underheat) state=step(step(state,'rush',{id:room.id}),'master',{id:room.id});
+  if (!underheat) {
+    state=step(state,'rush',{id:room.id});
+    for(let i=0;i<600&&state.phase==='service'&&state.banquet.status==='seated';i++) {
+      const plate=state.jobs.find(job=>job.table===room.id&&job.stage==='plate'&&canPlate(state,job));
+      state=plate?step(state,'fast-pass',{id:plate.id}):step(state,'tick',{dt:.125});
+    }
+  }
   return step(state,'fast-forward');
 }
 

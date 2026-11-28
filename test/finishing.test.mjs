@@ -3,9 +3,10 @@ import test from 'node:test';
 import { tastingWindow } from '../src/banquets.mjs';
 import { CODEX_KEY, collectCodex, loadCodex } from '../src/codex.mjs';
 import { BANQUETS, DUEL, RECIPES } from '../src/data.mjs';
-import { createGame, masterTarget, marketFor, offer, rivalClosed, rivalToday, transition } from '../src/game.mjs';
-import { plateHeat, roll } from '../src/model.mjs';
+import { createGame, marketFor, offer, rivalClosed, rivalToday, transition, VERSION } from '../src/game.mjs';
+import { plateHeat } from '../src/model.mjs';
 import { hydrateSave, SAVE_KEY, saveProgress } from '../src/save.mjs';
+import { playDuel } from '../test-support/cook.mjs';
 
 const step=(state,type,fields={})=>transition(state,{type,...fields}).state;
 
@@ -27,30 +28,25 @@ test('御宴的 13 秒线按续菜耐心刻度显示，逾时仍在候菜',()=>{
   assert.equal(tastingWindow({...table,status:'paid'},37.05),null);
 });
 
-test('食神掌勺优先御宴，可指定普通桌，冷却结束前不能二次施令',()=>{
-  const state=step(createGame(),'open');
-  const other={...state.tables[0],id:'room-test',banquet:'royal'};
-  state.tables.push(other);
-  state.jobs.push({...state.jobs[1],id:'job-royal',table:other.id});
-  assert.equal(masterTarget(state).id,'job-royal');
-  assert.notEqual(masterTarget(state,state.tables[0].id).id,'job-royal');
-  const {state:rich,sound}=transition(state,{type:'master',id:state.tables[0].id});
-  assert.equal(sound,'toss');
-  assert.equal(rich.masterAt,24);
-  assert.equal(rich.jobs[0].master,true);
-  assert.equal(state.jobs[0].master,undefined);
-  assert.equal(step(rich,'master'),rich);
+test('入神缓解干烧但不直接给满分，七秒状态与冷却可恢复',()=>{
+  const state=step(step(createGame(),'open'),'tick',{dt:9});
+  const job=state.jobs[0];
+  const heated=step(state,'stove-heat',{id:job.id,heat:3});
+  Object.assign(heated.jobs[0],{scorch:26});
+  const {state:rich,sound}=transition(heated,{type:'focus'});
+  assert.equal(sound,'master');
+  assert.equal(rich.focusUntil,rich.elapsed+7);
+  assert.ok(rich.masterAt>rich.focusUntil);
+  assert.equal(rich.jobs[0].heat,1);
+  assert.equal(rich.jobs[0].scorch,7);
+  assert.equal(rich.jobs[0].fire,undefined);
+  assert.equal(step(rich,'focus'),rich);
   const rebound=hydrateSave(JSON.parse(JSON.stringify(rich)));
-  assert.equal(rebound.jobs[0].master,true);
-  assert.equal(rebound.masterAt,24);
-  const ready=step(rebound,'tick',{dt:12.4});
-  assert.equal(ready.jobs[0].fire,100);
-  assert.ok(ready.jobs[0].result.profile[6]>step(state,'tick',{dt:12.4}).jobs[0].result.profile[6]);
-  assert.equal(step(step(rebound,'tick',{dt:24}),'master').jobs[1].master,true);
+  assert.deepEqual(rebound,rich);
 });
 
 test('加急优先等待队列，保留当前工位，奉茶每桌只用一次且不改御宴赏味时限',()=>{
-  const state=step(createGame(),'open');
+  const state=step(step(createGame(),'open'),'tick',{dt:4});
   const original=state.tables[0];
   const other={...original,id:'t-rush',deadline:original.deadline+10};
   state.tables.push(other);
@@ -72,7 +68,7 @@ test('加急优先等待队列，保留当前工位，奉茶每桌只用一次�
 });
 
 test('v7 手切、炉上、待传的存档可原地接管，保留半成品和已耗库存',()=>{
-  let old=step(createGame(),'open');
+  let old=step(step(createGame(),'open'),'tick',{dt:4});
   old={...old,version:7};
   const [first,second]=old.jobs;
   first.cuts=[84];
@@ -80,21 +76,23 @@ test('v7 手切、炉上、待传的存档可原地接管，保留半成品和�
   delete first.until;
   Object.assign(second,{stage:'cook',station:1,dose:8,scorch:0,heat:1,fresh:95,cut:90});
   const revived=hydrateSave(old);
-  assert.equal(revived.version,8);
+  assert.equal(revived.version,VERSION);
   assert.deepEqual(revived.stock,old.stock);
   assert.deepEqual(revived.jobs[0].cuts,[84]);
-  assert.equal(revived.jobs[0].until,2.8);
+  assert.equal(revived.jobs[0].until,6.8);
   assert.equal(revived.jobs[1].dose,8);
-  assert.equal(revived.jobs[1].cookUntil,12);
+  assert.equal(revived.jobs[1].cookUntil,16);
   const closed=step(revived,'fast-forward');
   assert.equal(closed.tables[0].status,'paid');
   assert.equal(closed.jobs[0].cut,85);
 
-  const passing=step(step(createGame(),'open'),'tick',{dt:9.5});
+  const cooking=step(step(createGame(),'open'),'tick',{dt:8.2});
+  const passing=step(cooking,'tick',{dt:cooking.jobs[0].cookUntil-cooking.elapsed+.3});
+  const deadline=passing.jobs[0].passUntil;
   passing.version=7;
   const resumedPass=hydrateSave(passing);
-  assert.equal(resumedPass.jobs[0].passUntil,12.4);
-  assert.equal(step(resumedPass,'tick',{dt:2.9}).tables[0].served,1);
+  assert.equal(resumedPass.jobs[0].passUntil,deadline);
+  assert.equal(step(resumedPass,'tick',{dt:deadline-resumedPass.elapsed}).tables[0].served,1);
 });
 
 function duelMorning() {
@@ -126,11 +124,20 @@ test('第六日接帖押注仅一次，婉拒与未回帖开堂各减一次声�
   assert.equal(step(state,'open').rep,state.rep-1);
 });
 
-test('收市按已结席最高分揭榜，付双倍彩头且连续两晨降价，随后恢复',()=>{
+test('收市后实操斗菜赢得双倍彩头、秘方和连续两晨降价',()=>{
   const service=duelService(duelMorning(),[97,88]);
-  const night=step(service,'tick',{dt:1});
+  const contest=step(service,'tick',{dt:1});
+  assert.equal(contest.phase,'duel');
+  assert.equal(contest.duel.brief.main,'yellowcrab');
+  const night=playDuel(contest,{sequence:'bloom',season:'chili'});
   assert.equal(night.phase,'night');
-  assert.deepEqual(night.duel,{status:'won',player:97,rival:86+Math.floor(roll(night.seed,'6-duel')*9)});
+  assert.equal(night.duel.status,'won');
+  assert.equal(night.duel.home.job.cut,100);
+  assert.equal(night.duel.home.result.fire,100);
+  assert.equal(night.duel.opponent.result.profile.length,7);
+  assert.ok(night.duel.player>night.duel.rival);
+  assert.ok(night.recipes.some(recipe=>recipe.id==='duel-secret'));
+  assert.deepEqual(hydrateSave(night).duel,night.duel);
   assert.equal(night.ledger.duelPrize,400);
   assert.equal(night.cash,service.cash-night.ledger.rent+400);
   assert.equal(night.rep,service.rep+5);
@@ -153,15 +160,19 @@ test('收市按已结席最高分揭榜，付双倍彩头且连续两晨降价�
   assert.equal(rivalToday({...morning,day:10}).type,'duel');
 });
 
-test('平分判负，退席前的高分不能触发彩头或歇业',()=>{
+test('斗菜抢早起锅判生腥，白天的高分不触发彩头或歇业',()=>{
   const state=duelMorning();
-  const rival=86+Math.floor(roll(state.seed,'6-duel')*9);
-  for (const scores of [[rival],[]]) {
-    const night=step(duelService(state,scores,[100]),'tick',{dt:1});
-    assert.deepEqual(night.duel,{status:'lost',player:scores[0]??0,rival});
-    assert.equal(night.ledger.duelPrize,0);
-    assert.equal(night.rivalQuietUntil,0);
-  }
+  const contest=step(duelService(state,[100],[100]),'tick',{dt:1});
+  const night=playDuel(contest,{miss:true});
+  assert.equal(night.duel.status,'lost');
+  assert.equal(night.duel.home.result.fault,'生腥');
+  assert.ok(night.duel.player<night.duel.rival);
+  assert.equal(night.ledger.duelPrize,0);
+  assert.equal(night.rivalQuietUntil,0);
+  const tie=playDuel(contest,{method:'蒸',sequence:'bloom',season:'chili'});
+  assert.equal(tie.duel.player,tie.duel.rival);
+  assert.equal(tie.duel.status,'lost');
+  assert.equal(tie.ledger.duelPrize,0);
 });
 
 test('第六版存档保留当晨已有商情与整批成交，次日再接入斗菜周期',()=>{

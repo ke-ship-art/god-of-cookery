@@ -33,13 +33,15 @@ const pork='<svg class="stall-produce pork-produce" viewBox="0 0 260 136" preser
   '<path d="m42 55 136-31 46 24-140 32z" fill="#bc6b55" stroke="#e7b09a" stroke-width="3"/>'+
   '<path d="m62 65 137-31m-118 42 135-31m-151 33 22 16" stroke="#f2c6a6" fill="none" stroke-width="3"/></svg>';
 
-export function stallScenery(key,good) {
+const openBasket='<svg class="basket-reveal" viewBox="0 0 80 45" aria-hidden="true"><path d="M7 32q33 21 66 0l-7 7q-26 13-52 0z" fill="#9d603c" stroke="#f0c17f"/><path d="M4 24 57 4l17 10-52 20z" fill="#c38b50" stroke="#ffdfaf"/><path d="m10 23 12 7m0-13 13 8m1-13 13 8m0-13 13 8M14 25 62 7M19 29l49-18" fill="none" stroke="#795335" stroke-width="1.1"/></svg>';
+
+export function stallScenery(key,good,inspected=false) {
   const tile=good.term??(produceTiles[key]?key:good.image);
   const [x,y,size=627]=produceTiles[tile];
   const atlas=good.term?'harvest':'ingredients';
   const produce=key==='pork'?pork:'<svg class="stall-produce" viewBox="'+[x,y,size,size].join(' ')+'" preserveAspectRatio="xMidYMid slice" aria-hidden="true">'+
     '<image href="./assets/'+atlas+'.webp" width="1254" height="1254"/></svg>';
-  return produce+'<svg class="stall-prop" viewBox="0 0 120 80" aria-hidden="true">'+(stallProps[tile]??basket)+'</svg>'+
+  return produce+'<svg class="stall-prop" viewBox="0 0 120 80" aria-hidden="true">'+(stallProps[tile]??basket)+'</svg>'+(inspected?openBasket:'')+
     (stallProps[tile]===basin?'<span class="stall-mist" aria-hidden="true"><i></i><i></i><i></i></span>':'');
 }
 

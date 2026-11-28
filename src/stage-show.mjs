@@ -10,7 +10,11 @@ export function serviceChanges(before,after,action) {
     firing:after.jobs.filter(job=>job.stage==='cook'&&jobs.get(job.id)?.stage!=='cook'),
     served:after.jobs.filter(job=>job.stage==='served'&&jobs.get(job.id)?.stage!=='served'&&job.result),
     mastered:after.jobs.filter(job=>job.master&&!jobs.get(job.id)?.master),
-    sparked:after.jobs.filter(job=>job.sparked&&!jobs.get(job.id)?.sparked),
+    sparked:after.jobs.filter(job=>job.sparked&&job.stage==='cook'&&
+      (job.toss?.boost??0)>(jobs.get(job.id)?.toss?.boost??0)).map(job=>({
+        ...job,addedWok:job.toss.boost-(jobs.get(job.id)?.toss?.boost??0),
+      })),
+    focus:after.focusUntil>before.focusUntil,
     tea:after.tables.some(table=>table.teaAtCourse!==undefined&&tables.get(table.id)?.teaAtCourse===undefined),
     settled,
     encounters:settled.filter(table=>table.encounterMet),
@@ -117,6 +121,10 @@ export function createStageShow(layer,root) {
     const findTable=id=>tables.find(node=>node.dataset.tableId===id);
     const plateFrom=center(root.querySelector('.pass-station'),[innerWidth*.25,centerStage[1]+65]);
     const hall=center(root.querySelector('.orders-panel'),[innerWidth*.72,centerStage[1]+24]);
+    if (changes.focus) {
+      const anchor=center(root.querySelector('.manager-strip'),centerStage);
+      add('fx-master','heirloom',anchor,null,dragon+'<div class="master-ray"></div>','食神入神','七秒 · 稳锅凝神',4);
+    }
     for (const job of changes.mastered) {
       const stove=root.querySelector('#stove-'+job.id+' .stove-scene');
       const bench=root.querySelector('.prep-station .prep-theater');
@@ -127,8 +135,8 @@ export function createStageShow(layer,root) {
     for (const job of changes.sparked) {
       const scene=root.querySelector('#stove-'+job.id+' .stove-scene');
       scene?.classList.add('spark-flash');
-      add('fx-spark','heirloom',center(scene,centerStage),null,radiance+'<div class="fx-wok-wave"><i></i><i></i></div>','点睛成！',
-        state.recipes.find(recipe=>recipe.id===job.recipe).name+' · 镬气 +8',3);
+      add('fx-spark','heirloom',center(scene,centerStage),null,radiance+'<div class="fx-wok-wave"><i></i><i></i></div>','好一手颠勺！',
+        state.recipes.find(recipe=>recipe.id===job.recipe).name+' · 镬气 +'+job.addedWok,3);
     }
     for (const job of changes.served) {
       const recipe=state.recipes.find(item=>item.id===job.recipe);

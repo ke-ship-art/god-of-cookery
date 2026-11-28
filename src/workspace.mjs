@@ -1,7 +1,7 @@
 export function workspaceFor(phase, restored=false) {
   return {
-    view:phase==='service'?'kitchen':phase==='night'?'ledger':'market',
-    hold:phase==='service'&&restored?'restored':null,
+    view:phase==='service'?'kitchen':phase==='night'?'ledger':phase==='duel'?'duel':'market',
+    hold:restored&&['service','duel'].includes(phase)?'restored':null,
   };
 }
 

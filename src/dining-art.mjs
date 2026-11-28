@@ -113,6 +113,10 @@ export function tableQuote(table,jobs,elapsed) {
   if (table.status==='left') return '这一席等不得了。衣袖一拂，告辞！';
   if (table.status==='paid') return (table.encounterMet&&designs[guestRole(table)].success)||
     (worst<69?'账结了，下回盼手艺再稳些。':best>=92?'好一个满堂留香。掌柜，受我一礼！':praise);
+  if (table.concern&&!table.comforted) return '隔桌怎生吵起来了？劳烦掌柜过来一趟。';
+  if (table.comforted&&!table.served) return '掌柜肯过来说话，且等这道菜。';
+  if (table.added&&!table.served) return '隔桌那盘闻着香，也给我们添一份！';
+  if (elapsed<table.menuUntil) return '这几样还拿不定主意。掌柜，今日有何好荐？';
   if (table.deadline-elapsed<=12) return hurry;
   if (served.some(job=>job.master&&job.result.score>=83)) return '这盘竟是食神亲手，难怪一揭盖满室生香！';
   if (worst<69) return '这一口有些失手，且看下一道。';

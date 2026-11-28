@@ -2,31 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGame, transition } from '../src/game.mjs';
 import { houseTier } from '../src/house-art.mjs';
-import { LAB_PRESETS, applyLabPreset, diagnoseLab, labReport } from '../src/lab-guide.mjs';
+import { LAB_PRESETS, applyLabPreset, previewLab, tastingNote } from '../src/lab-guide.mjs';
 import { flavor, quality, withdraw } from '../src/model.mjs';
+import { trialResult } from '../test-support/cook.mjs';
 import { labTrialContents, renderView, starterDraft, top } from '../src/views.mjs';
 
 const step=(state,type,fields={})=>transition(state,{type,...fields}).state;
 const baseUI={view:'kitchen',panels:{},pages:{},station:0,draft:starterDraft(),guest:'office'};
 
-test('试味口诀指出低鲜、低镬气及过辣，建议向目标收拢并保留原评分',()=>{
+test('试味前只给模糊风味带，投料工艺改变真实风味',()=>{
   const draft=starterDraft();
-  const steam=applyLabPreset(draft,'steam');
-  const variants=[
-    [{...steam,main:'greens',side:'greens'},'wellness','鲜',1,/金华高汤|松茸|东星斑|春笋/],
-    [{...draft,method:'蒸',oil:2},'gourmet','镬气',1,/「爆」|「炒」/],
-    [{...steam,season:'pepper',oil:10},'wellness','辣',-1,/姜葱米酒|金华高汤/],
-  ];
-  for (const [recipe,guest,axis,direction,tip] of variants) {
-    const report=diagnoseLab(recipe,guest,1);
-    assert.equal(report.axis,axis);
-    assert.equal(report.direction,direction);
-    assert.match(report.advice,tip);
-    assert.deepEqual(report.profile,flavor(recipe,{day:1}));
-    assert.deepEqual(report.sample,quality(recipe,{day:1,freshness:95,cut:95,fire:98,plate:96},guest));
-    assert.deepEqual(report.thresholds.map(goal=>goal.remaining),
-      [83,92].map(score=>Math.max(0,score-report.sample.score)));
+  for (const preset of Object.keys(LAB_PRESETS)) {
+    const recipe=applyLabPreset(draft,preset);
+    const report=previewLab(recipe,1,'office');
+    assert.deepEqual(Object.keys(report).sort(),['guest','hint','profile','target']);
+    assert.deepEqual(report.profile,flavor(recipe,{day:1}).map(value=>Math.round(value/20)*20));
   }
+  assert.ok(flavor({...draft,sequence:'edge'})[2]>flavor({...draft,sequence:'bloom'})[2]);
+  assert.ok(flavor({...draft,sequence:'glaze'})[4]>flavor({...draft,sequence:'edge'})[4]);
+  assert.doesNotMatch(renderView(createGame(),{...baseUI,view:'lab'}),/预计 .*分|差 .*分|契合 \d/);
 });
 
 test('四组预设保留菜名和挂牌偏好，试烹反馈沿用实际用料鲜度与原结算',()=>{
@@ -41,12 +35,16 @@ test('四组预设保留菜名和挂牌偏好，试烹反馈沿用实际用料�
   }
   const recipe=applyLabPreset(draft,'glaze');
   const supplies=withdraw(initial.stock,recipe,initial.day,initial.elapsed,initial.rotation);
-  const report=labReport(initial,recipe,'office');
-  assert.deepEqual(report.sample,quality(recipe,{day:1,freshness:supplies.freshness,cut:95,fire:98,plate:96},'office'));
   assert.equal(initial.cash,680);
-  const trial=transition(initial,{type:'research',recipe,guest:'office'});
-  assert.equal(trial.state.cash,664);
-  assert.ok(trial.message.includes(report.sample.score+' 分'));
+  const started=step(initial,'research',{recipe,guest:'office'});
+  assert.equal(started.cash,664);
+  assert.equal(started.recipes.length,initial.recipes.length);
+  const {tasting}=trialResult(initial,{recipe,guest:'office'});
+  const {sample}=tasting;
+  const expected=quality(recipe,{day:1,freshness:supplies.freshness,cut:95,fire:100,plate:96},'office');
+  assert.equal(sample.score,expected.score);
+  assert.deepEqual(sample.profile,expected.profile);
+  const report={sample,advice:tastingNote(recipe,sample,'office')};
   assert.match(labTrialContents('lab-reveal',{recipe,report}),/trial-lid[\s\S]*trial-score/);
   assert.match(labTrialContents('lab-feedback',{recipe,report}),/距绝味入榜还差 \d+ 分/);
 });

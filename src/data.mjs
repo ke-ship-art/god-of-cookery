@@ -11,7 +11,7 @@ export const EXPANSION = { cash:1800, reputation:65, cost:1200, upkeep:26 };
 export const CORONATION = { standing:16, signature:92, cash:3500, reputation:92 };
 export const DUEL = {
   firstDay:6, type:'duel', title:'丰泰楼 · 踢馆生死状',
-  text:'以当天已结席中的最高单菜分对赌暗标，平分判负。',
+  text:'收市后双灶同题，评审盲尝定胜负。平分由丰泰楼守擂。',
   stake:200, prize:400, reputation:5, declinedPenalty:1, closedDays:2, bidDiscount:.15,
 };
 export const BANQUET_COURSES = { cold:'冷盘', hot:'热菜', soup:'汤品' };
@@ -62,12 +62,12 @@ export const SEASONINGS = {
   pepper:{ name:'鲜椒酸汁', profile:[42,16,73,100,43,75,46], cost:3 },
 };
 export const METHODS = {
-  爆:{ ideal:5,min:4,max:6,heat:3,wok:95,aroma:88, chops:3 },
-  炒:{ ideal:7,min:5.8,max:8.4,heat:3,wok:77,aroma:71,chops:2 },
-  煨:{ ideal:20,min:17,max:24,heat:1,wok:12,aroma:80,chops:2 },
-  炖:{ ideal:17,min:15,max:21,heat:1,wok:12,aroma:68,chops:2 },
-  熘:{ ideal:9,min:7.4,max:11,heat:2,wok:60,aroma:66,chops:3 },
-  蒸:{ ideal:11,min:9.5,max:13,heat:2,wok:11,aroma:52,chops:2 },
+  爆:{ ideal:5,min:4,max:6,heat:3,wok:95,aroma:88, chops:3, wokFire:true },
+  炒:{ ideal:7,min:5.8,max:8.4,heat:3,wok:77,aroma:71,chops:2, wokFire:true },
+  煨:{ ideal:20,min:17,max:24,heat:1,wok:12,aroma:80,chops:2, water:true },
+  炖:{ ideal:17,min:15,max:21,heat:1,wok:12,aroma:68,chops:2, water:true },
+  熘:{ ideal:9,min:7.4,max:11,heat:2,wok:60,aroma:66,chops:3, wokFire:true },
+  蒸:{ ideal:11,min:9.5,max:13,heat:2,wok:11,aroma:52,chops:2, water:true },
   烤:{ ideal:13,min:11,max:16,heat:2,wok:42,aroma:93,chops:2 },
 };
 export const RECIPES = [
@@ -89,7 +89,7 @@ export const STAFF = {
   lin:{ name:'林小满', title:'年轻学徒', hire:36, salary:12, prep:2.5, cut:81, pass:3, note:'手快，案板约 2.5 秒；忙中偶有刀工或摆盘失误。' },
   zhou:{ name:'周二灶', title:'掌灶二厨', hire:91, salary:27, prep:3.4, cut:91, pass:4, auto:true, note:'可接手一口炉，自动按技法控火并起锅。' },
 };
-export const STAFF_ROLES = { off:'休班', prep:'案板', pass:'传菜台', stove:'二灶' };
+export const STAFF_ROLES = { off:'休班', prep:'案板', pass:'传菜台', stove:'二灶', 'stove-one':'一灶', 'stove-three':'三灶' };
 export const PACES = {
   quiet:{ label:'稳席', waves:[53,112], banquet:false, note:'最多 3 桌，留足周转时间' },
   normal:{ label:'常席', waves:[45,90,132], banquet:false, note:'最多 4 桌，两道菜为主' },

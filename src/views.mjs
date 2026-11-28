@@ -1,12 +1,15 @@
 import { BANQUETS, BANQUET_COURSES, COURSES, DUEL, EXPANSION, FLAVORS, GOODS, GUESTS, METHODS, PACES, REGIONS, SEASONINGS, STAFF, STAFF_ROLES } from './data.mjs';
 import { banquetBlockers, banquetCandidates, banquetIngredients, banquetRequirements, banquetStock, banquetTip, banquetUnlocked,
   checkBanquet, coronationProgress, coronationUnlocked, defenseCost, defenseDiscount, signatureGrade, tastingWindow } from './banquets.mjs';
-import { canExpand, costOf, houseName, masterTarget, netCash, nextArrival, offer, orderTable, recipeFor, rivalClosed, rivalToday, SERVICE_END, signatureRecipes, SPEEDS, stoveCount, tableName, TEA_SECONDS } from './game.mjs';
-import { available, clamp, fireDoseLimit, freshness, gradeFor, needs, passSeconds, plateHeat, quality, seasonalRecipe, seasonFor, signaturePremium, stoveStatus, TERM_LENGTH } from './model.mjs';
+import { canExpand, canPlate, costOf, houseName, netCash, nextArrival, offer, orderTable, readingMenu, recipeFor, rivalClosed, rivalToday, SERVICE_END, signatureRecipes, SPEEDS, stoveCount, tableName, TEA_SECONDS } from './game.mjs';
+import { available, boilDose, clamp, fireDoseLimit, freshness, gradeFor, needs, passSeconds, plateHeat, quality, SEQUENCES, seasonalRecipe, seasonFor, signaturePremium, stoveStatus, TERM_LENGTH } from './model.mjs';
 import { servicePause } from './workspace.mjs';
-import { ENCOUNTERS, encounterRewardText, sparkWindow, STREAK_MILESTONES } from './service-events.mjs';
+import { ENCOUNTERS, encounterRewardText, STREAK_MILESTONES } from './service-events.mjs';
 import { dishKeys, dishMedallion, guestMood, guestPortrait, methodGroup, tableQuote } from './dining-art.mjs';
-import { LAB_PRESETS, labReport } from './lab-guide.mjs';
+import { LAB_PRESETS, previewLab } from './lab-guide.mjs';
+import { chopCue } from './craft.mjs';
+import { DUEL_SECONDS } from './duel-craft.mjs';
+import { basketClue, basketQuality, INSPECTION_LIMIT } from './market-rules.mjs';
 import { hallFurnishing, houseBanner, houseBrand, houseCorners, houseRailArt } from './house-art.mjs';
 import { hearthArt, stallScenery, wokScenery } from './scenery.mjs';
 
@@ -22,6 +25,7 @@ const navs = [
 const time = state => {
   if (state.phase==='morning') return '05:00';
   if (state.phase==='night') return '22:00';
+  if (state.phase==='duel') return '斗菜';
   const m=600+Math.floor(Math.min(SERVICE_END,state.elapsed)*720/SERVICE_END);
   return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
 };
@@ -35,9 +39,9 @@ export function top(state, ui) {
     '<button class="iconbtn" type="button" data-action="help" aria-label="掌柜指南" title="掌柜指南">?</button></div>';
 }
 export function rail(state, ui) {
-  const stage = { morning:'晨间备货',service:'营业中',night:'已收市' }[state.phase];
+  const stage = { morning:'晨间备货',service:'营业中',duel:'双灶斗菜',night:'已收市' }[state.phase];
   return '<h2 class="rail-title">'+houseName(state)+houseRailArt(state)+'</h2><nav class="nav">'+navs.map(([key,label,mark,hint])=>
-    '<button type="button" data-action="nav" data-key="'+key+'" '+(key===ui.view?'class="active" aria-current="page"':'')+'>'+icon(mark)+label+
+    '<button type="button" data-action="nav" data-key="'+key+'" '+(key===ui.view?'class="active" aria-current="page"':'')+disabled(state.phase==='duel')+'>'+icon(mark)+label+
     (hint?'<span class="nav-hint">'+hint+'</span>':'')+'</button>').join('')+
     '</nav><div class="rail-bottom"><span>'+stage+'</span><span id="save-state">'+(ui.storageBlocked?'存档暂不可写':'自动存档')+'</span></div>';
 }
@@ -88,19 +92,23 @@ function duelRevealed(state,duel) {
   const paid=new Set(state.tables.filter(table=>table.status==='paid').map(table=>table.id));
   const best=state.jobs.filter(job=>job.stage==='served'&&Number.isFinite(job.result?.score)&&paid.has(job.table))
     .sort((a,b)=>b.result.score-a.result.score)[0];
-  const dish=best&&recipeFor(state,best);
+  const dish=duel.home?.recipe??(best&&recipeFor(state,best));
   const home=dish?dishMedallion(dish.image):'<div class="duel-porcelain"><span>本楼<br>名馔</span></div>';
   const opponent='<div class="duel-porcelain rival-porcelain"><span>丰泰<br>暗标</span>'+
     (victory?'<svg viewBox="0 0 80 80" aria-hidden="true"><path d="m58 7-8 20 4 14-17 8-6 21m18-43-15 5-9-9m13 27 17 7 9 11" fill="none" stroke="#e6a875" stroke-width="1.3"/></svg>':'')+'</div>';
   const panel=(art,title,score,caption,side)=>'<div class="duel-stand '+side+'">'+art+'<strong>'+title+
     '</strong><b>'+score+' <small>分</small></b><span>'+caption+'</span></div>';
+  const prize=duel.home&&victory&&state.notes.find(note=>note.day===state.day&&/独家供货契|赠了一纸秘方/.test(note.text));
   return '<section class="well duel-card duel-revealed" data-result="'+duel.status+'"><h3>丰泰楼 · 暗标打擂台</h3>'+
-    '<div class="duel-stage">'+panel(home,dish?esc(dish.name):'本楼名馔',duel.player,dish?gradeFor(best.result.score):'本楼最高分','duel-home')+
+    '<div class="duel-stage">'+panel(home,dish?esc(dish.name):'本楼名馔',duel.player,dish?gradeFor(duel.player):'本楼最高分','duel-home')+
     '<div class="duel-verdict"><span>擂</span><strong>'+(victory?'胜':'惜败')+'</strong></div>'+
-    panel(opponent,'丰泰楼暗盘',duel.rival,victory?'<span class="duel-closure">闭门整顿二日</span>':'暗标揭晓','duel-rival')+
+    panel(duel.opponent?dishMedallion(duel.opponent.recipe.image):opponent,'丰泰楼暗盘',duel.rival,victory?'<span class="duel-closure">闭门整顿二日</span>':'暗标揭晓','duel-rival')+
     '</div>'+(victory?'<dl class="duel-rewards">'+info('彩头已入账','＋'+money(DUEL.prize))+
-      info('声望','＋'+DUEL.reputation)+info('两晨同行底价','−'+DUEL.bidDiscount*100+'%')+'</dl>':
-      '<p class="duel-loss">押注 '+money(DUEL.stake)+' 已结 · 同行底价照常</p>')+'</section>';
+      info('声望','＋'+DUEL.reputation)+info('两晨同行底价','−'+DUEL.bidDiscount*100+'%')+'</dl>'+
+      (prize?'<p class="fine duel-prize">'+esc(prize.text)+'</p>':''):
+      '<p class="duel-loss">押注 '+money(DUEL.stake)+' 已结 · 同行底价照常</p>')+
+    (duel.home&&duel.opponent?'<div class="duel-tastes" aria-label="本楼与丰泰楼七味盲测对照">'+FLAVORS.map((name,i)=>
+      '<div><span>本楼 '+duel.home.result.profile[i]+'</span><meter min="0" max="100" value="'+duel.home.result.profile[i]+'"></meter><b>'+name+'</b><meter min="0" max="100" value="'+duel.opponent.result.profile[i]+'"></meter><span>'+duel.opponent.result.profile[i]+' 丰泰</span></div>').join('')+'</div>':'')+'</section>';
 }
 function duelView(state) {
   const duel=state.duel;
@@ -109,7 +117,7 @@ function duelView(state) {
   if (rivalClosed(state)) {
     body='<p>丰泰楼闭门整顿，本轮尚余 '+(state.rivalQuietUntil-state.day+1)+' 日。同行竞价底价下调 '+DUEL.bidDiscount*100+'%，早市配额与班底照常经营。</p>';
   } else if (duel?.status==='accepted') {
-    body+='<p>已押 '+money(DUEL.stake)+'，收市开榜。</p>';
+    body+='<p>已押 '+money(DUEL.stake)+'，收市登上双灶斗菜台。</p>';
   } else if (duel?.status==='declined') {
     body='<p>本日已辞帖，酒楼声望减 '+DUEL.declinedPenalty+' 点。</p>';
   } else if (duelOffered(state)) {
@@ -165,16 +173,20 @@ function marketCard(state,key) {
   const good=GOODS[key], lot=offer(state,key);
   const status={open:'待竞价',won:'已拍下',lost:'已流失'}[lot.status];
   const seasonal=good.term&&good.term===seasonFor(state.day).key;
-  const figure='<div class="stall-display"'+(good.term?' data-term="'+good.term+'"':'')+'>'+stallScenery(key,good)+
-    '<span class="stall-sign">'+good.vendor+'</span>'+(good.term?tag(seasonal?'当季':'过季 · 三倍单价',seasonal?'good':'warn'):'')+'</div>';
+  const basket=lot.inspected||lot.status==='won'&&lot.rounds?basketQuality(state.seed,state.day,key,lot.fresh):null;
+  const figure='<div class="stall-display"'+(good.term?' data-term="'+good.term+'"':'')+(basket?' data-basket="'+basket.grade+'"':'')+'>'+
+    stallScenery(key,good,lot.inspected)+
+    '<span class="stall-sign">'+good.vendor+'</span>'+(good.term?tag(seasonal?'当季':'过季 · 三倍单价',seasonal?'good':'warn'):'')+
+    (state.phase==='morning'&&lot.status==='open'&&!lot.inspected?button('开筐查底','market-inspect',key,'basket-check',state.basketChecks>=INSPECTION_LIMIT):'')+'</div>';
+  const shownFresh=basket?.fresh??lot.fresh;
   return '<article class="card market-card" data-market-good="'+key+'" data-lot="'+lot.status+'">'+figure+'<div class="card-body">'+
     '<div class="card-name"><h3>'+good.name+'</h3>'+tag(status,lot.status==='won'?'good':lot.status==='lost'?'warn':'ink')+'</div>'+
-    '<small class="stall-freshness" data-fresh="'+(lot.fresh>=95?'bright':lot.fresh>=88?'good':'fading')+'" style="--stall-fresh:'+lot.fresh+'%">'+
-      '<span>'+lot.qty+' 份</span><span>鲜度 '+lot.fresh+'%</span></small>'+
+    '<small class="stall-freshness" data-fresh="'+(shownFresh>=95?'bright':shownFresh>=88?'good':'fading')+'" style="--stall-fresh:'+shownFresh+'%">'+
+      '<span>'+lot.qty+' 份</span><span>'+(basket?'实鲜 ':'表鲜 ')+shownFresh+'%</span></small>'+
     '<div class="market-lot"><div class="lot-prices"><span>'+(lot.status==='open'?'整批起拍':'掌柜出价')+'</span>'+
-    (state.scouted?'<small class="tooltip">同行底价 '+money(lot.benchmark)+'</small>':'')+'</div>'+
+    (basket?'<small class="tooltip" title="'+esc(basketClue(key,basket.grade))+'">'+({stale:'底层陈货',prime:'上货赠一份',even:'表底一致'})[basket.grade]+'</small>':'')+'</div>'+
     '<strong>'+money(lot.status==='open'?lot.opening:lot.bid)+'</strong></div>'+
-    '<div class="buttons">'+button('递价','bid-dialog',key,'primary',state.phase!=='morning'||lot.status!=='open')+
+    '<div class="buttons">'+button(lot.auction?'继续暗标':'递初价','bid-dialog',key,'primary',state.phase!=='morning'||lot.status!=='open')+
     button('零买','retail-dialog',key,'ghost',state.phase!=='morning'||lot.retailRemaining===0)+'</div></div></article>';
 }
 function stockView(state,ui) {
@@ -206,7 +218,7 @@ function marketView(state,ui) {
     const compact=ui.small&&(ui.short||state.phase==='service');
     const compactSize=ui.tiny&&!ui.wideShort?1:2;
     const lots=page(keys,ui,'market-'+selection,compact?compactSize:4);
-    body=sec(name,desc,button(state.scouted?'盘口已打听':'打听盘口 · ¥18','scout','','ghost',state.phase!=='morning'||state.scouted||state.cash<18))+
+    body=sec(name,desc,'<span class="tag">'+(state.phase==='morning'?'今日可验 '+(INSPECTION_LIMIT-state.basketChecks)+' 筐':'早市已收摊')+'</span>')+
       '<div class="market-lots">'+lots.items.map(key=>marketCard(state,key)).join('')+'</div>'+lots.controls;
   }
   const morning=state.phase==='morning';
@@ -242,10 +254,10 @@ const jobNames = {raw:'待切',prep:'切配',ready:'待下锅',cook:'炉上',pla
 const stationNames = ['一灶','二灶','三灶'];
 export const workTables = state => state.tables.toSorted((a,b)=>
   Number(b.status==='waiting')-Number(a.status==='waiting')||Number(!!b.banquet)-Number(!!a.banquet));
-export const orderPageSize = ui => ui.wideShort?6:ui.low?3:ui.short?6:9;
+export const orderPageSize = ui => ui.small?3:6;
 export function ticketPageSize(ui) {
-  if (ui.tiny) return 2;
-  if (ui.low||(ui.small&&ui.short)) return 3;
+  if (ui.small) return 2;
+  if (ui.low) return 3;
   return ui.short?4:6;
 }
 const meter = (id,start=0,span=0,cut=false,tasting=null) => '<div class="meter" id="'+id+'">'+
@@ -264,20 +276,29 @@ function tableCard(state,table,ui) {
   const tickets=page(jobs,ui,'tickets-'+table.id,ticketPageSize(ui));
   const laid=jobs.filter(job=>job.stage==='served').sort((a,b)=>(a.passUntil??0)-(b.passUntil??0));
   const tasting=tastingWindow(table,state.elapsed);
+  const recommendation=readingMenu(state,table)?'<form class="recommend-bar" data-form="recommend" data-key="'+table.id+'">'+
+    '<span>看牌 <b id="menu-'+table.id+'"></b> 秒</span><select name="recipe" aria-label="给这一桌推荐的菜品">'+
+    state.recipes.filter(recipe=>recipe.enabled).map(recipe=>choice(recipe.id,recipe.name+' · '+money(recipe.price))).join('')+'</select>'+
+    '<button class="btn primary" type="submit"'+disabled(servicePause(state.phase,ui))+'>主厨力荐</button></form>':'';
+  const repair=table.concern&&!table.comforted?'<div class="table-repair"><span>邻桌起了疑虑</span>'+
+    button('茶配赠碟','gift-tea',table.id,'ghost',!!servicePause(state.phase,ui))+
+    button('免单致歉','apologize',table.id,'danger',!!servicePause(state.phase,ui))+'</div>':'';
   return '<article data-table-id="'+table.id+'" class="well table '+table.status+(table.signature?' booked-table':'')+(contract?' private-table':'')+'"><div class="rowline"><h3>'+title+(encounter?' <span class="encounter-seal">奇遇</span>':'')+'</h3>'+status+'</div><p class="fine">'+bill+' '+money(table.total)+(contract?'':protection)+'</p>'+
+    recommendation+repair+
     (encounter?'<p class="encounter-condition"><strong>'+encounter.name+'</strong><span>'+(table.encounterMet?encounterRewardText(table):encounter.condition)+'</span></p>':'')+
     '<div class="guest-scene" id="guest-'+table.id+'" data-mood="'+guestMood(table,state.elapsed)+'">'+hallFurnishing+guestPortrait(table)+
     '<blockquote id="quote-'+table.id+'">'+tableQuote(table,jobs,state.elapsed)+'</blockquote></div>'+
     (contract&&table.satisfaction!==undefined?'<p class="fine">全席满意度 '+table.satisfaction+' 分</p>':'')+
     (table.status==='waiting'?meter('patience-'+table.id,0,0,false,tasting):'')+
     (tasting?'<p class="royal-timing" id="tasting-'+table.id+'"></p>':'')+
-    tickets.items.map(job=>'<div class="ticket"><span>'+
+    '<div class="table-tickets">'+tickets.items.map(job=>'<div class="ticket"><span title="'+esc(recipeFor(state,job).name)+'">'+
       (contract?(job.sequence+1)+' · '+BANQUET_COURSES[contract.slots[job.sequence]]:COURSES[job.course])+' · '+esc(recipeFor(state,job).name)+
-      (job.master?' <strong class="master-mark">食神亲制</strong>':job.sparked?' <strong class="master-mark">已点睛</strong>':'')+'</span><em>'+(job.result?job.result.score+' 分':jobNames[job.stage])+'</em></div>').join('')+tickets.controls+
+      (job.master?' <strong class="master-mark">食神亲制</strong>':job.sparked?' <strong class="master-mark">好镬气</strong>':'')+'</span><em>'+(job.result?job.result.score+' 分':jobNames[job.stage])+'</em></div>').join('')+'</div>'+
+    '<div class="table-tail">'+tickets.controls+
     (laid.length?'<div class="guest-tabletop" aria-label="已上桌菜品">'+laid.map(job=>{
       const recipe=recipeFor(state,job);
       return '<span class="laid-dish" title="'+esc(recipe.name)+'" role="img" aria-label="'+esc(recipe.name)+'">'+dishMedallion(recipe.image)+'</span>';
-    }).join('')+'</div>':'')+'</article>';
+    }).join('')+'</div>':'')+'</div></article>';
 }
 const fireLabels={idle:'灶台空闲',warming:'掌灶中',golden:'最佳火候',warning:'待撤火'};
 const particles='<i></i><i></i><i></i><i></i>';
@@ -290,13 +311,12 @@ const stoveware={
   steamer:'<svg class="cook-vessel steamer-vessel" viewBox="0 0 200 74"><path d="M48 23h104v38q-51 18-104 0z" fill="#bc8c48" stroke="#f1d49b" stroke-width="2"/><path d="M48 38q51 13 104 0m-104 10q51 13 104 0m-104 10q51 13 104 0" fill="none" stroke="#75512d" stroke-width="3"/><path d="M61 29v33m16-29v33m15-31v34m16-34v34m15-36v33m16-37v33" stroke="#ecc88a" stroke-width="2"/><ellipse cx="100" cy="24" rx="54" ry="13" fill="#d6b471" stroke="#f7db9e" stroke-width="2"/><path d="m62 22 71 9M69 16l67 10m-50-14 49 9m-76 5 29-12m-12 15 38-16m-17 19 37-15" stroke="#a27340" stroke-width="1.4"/><path d="M93 23q6-16 14 0" fill="none" stroke="#725030" stroke-width="4"/></svg>',
   roast:'<svg class="cook-vessel roast-vessel" viewBox="0 0 200 74"><path d="M44 47h112l-9 14q-48 13-94 0z" fill="#38302a" stroke="#a58264" stroke-width="2"/><g class="roast-embers" fill="#d3693c"><path d="m60 54 8-7 13 7-8 7zM86 56l11-10 11 8-7 8zM111 55l10-8 12 7-6 7zM132 53l6-7 9 5-4 8z"/></g><path d="M38 44 60 27h84l18 17z" fill="#312721" stroke="#c49973" stroke-width="3"/><path d="m60 45 16-18m2 18 12-18m8 18 6-18m12 18 3-18m15 18-1-18" stroke="#b3957a" stroke-width="1.8"/><path d="m59 18 83 17m-69-18 77 17" stroke="#e7c092" stroke-width="2"/><path d="m71 16 58 13m-46-12 54 12" stroke="#ad613a" stroke-width="7" stroke-linecap="round" stroke-dasharray="10 5"/></svg>',
 };
-function stoveScene(group,index,master,control) {
+function stoveScene(group,index,master) {
   const wok=group==='wok'||group==='idle';
   return '<div class="stove-scene"><div class="stove-illustration" aria-hidden="true"><div class="stove-halo"></div>'+hearthArt+
     '<div class="stove-flames">'+particles+'<i></i><i></i><i></i></div>'+(wok?wokScenery(index,group==='wok'):stoveware[group])+
     '<div class="stove-vapor">'+particles+'</div><div class="stove-plume">'+particles+'</div><div class="stove-sparks">'+particles+'</div>'+
     (wok?'<div class="scene-garnish">'+particles+'</div>':'')+'</div>'+
-    (control?'<div class="spark-target" aria-hidden="true"><i></i><i></i></div>'+control:'')+
     (master?'<span class="master-stove-seal">食神亲制</span>':'')+'</div>';
 }
 function prepTheater(recipe,helper) {
@@ -306,51 +326,52 @@ function prepTheater(recipe,helper) {
     '<div class="prep-flecks">'+particles+'</div><div class="prep-polish"></div></div>';
 }
 
-const sparkLabels={wok:'淋明油',simmer:'撇浮提鲜',steamer:'掀盖淋豉',roast:'刷蜜增香'};
-const sparkState = (job,recipe,elapsed) => job.sparked||(job.toss?.boost??0)>=8?'done':sparkWindow(job,recipe,elapsed)?'ready':'wait';
-const sparkText = (group,status) => status==='done'?'点睛成！':status==='ready'?sparkLabels[group]+' · +8 镬气':'静候点睛';
+function firePanel(prefix,job,recipe,paused=false) {
+  const method=METHODS[recipe.method];
+  const commands=prefix?['heat','toss','pour','pull']:['stove-heat','toss','pour','pull'];
+  const action=(label,move,index,off=false,attrs='')=>button(label,prefix?prefix+'-step':commands[index],job.id??'',move==='pull'?'primary':'ghost',paused||off,
+    'data-move="'+move+'" '+attrs);
+  return '<div class="fire-commands"><div class="heat-controls" role="group" aria-label="火门档位">'+[1,2,3].map((heat,i)=>
+    action(['文火','中火','猛火'][i],'heat',0,false,'aria-pressed="'+(job.heat===heat)+'" data-heat="'+heat+'"')).join('')+'</div>'+
+    '<div class="pan-controls">'+(method.water?action('加汤','pour',2,job.poured):method.wokFire?action('颠勺','toss',1,(job.tosses??0)>=3):'')+
+    action('起锅','pull',3)+'</div></div>';
+}
+
+const knifeTrack = id => '<div class="knife-track" id="'+id+'" aria-label="刀口节奏轨"><i></i><b></b></div>';
+
 function stoveCard(state,station,index,job,paused) {
   const recipe=job&&recipeFor(state,job);
   const method=recipe&&METHODS[recipe.method];
   const phase=job?stoveStatus(job,method).phase:'idle';
   const group=methodGroup(recipe?.method);
-  const spark=job&&!job.master?sparkState(job,recipe,state.elapsed):null;
-  const control=spark?button(sparkText(group,spark),'spark',job.id,'stove-spark-btn',paused||spark!=='ready',
-    'title="可选点睛，错过也照常出菜"'):'';
-  const support=job?.master?'食神亲制':job?.helper?STAFF[job.helper].name:index===1&&state.staff.some(m=>m.role==='stove')?'二厨当值':'老铺帮厨';
+  const support=job?.manual?'你在掌灶':job?.master?'食神亲制':job?.helper?STAFF[job.helper].name:'老铺帮厨';
   return '<article class="well station cooking-station" data-method-group="'+group+'" data-fire="'+phase+'"'+(job?' id="stove-'+job.id+'"':'')+
-    (job?.master?' data-master':'')+(spark?' data-spark="'+spark+'"':'')+'>'+(job?.master?masterScroll:'')+
+    (job?.master?' data-master':'')+'>'+(job?.master?masterScroll:'')+
     '<div class="rowline"><h3>'+icon('♨')+station+'</h3><span class="stove-caption">'+fireLabels[phase]+'</span></div>'+
-    stoveScene(group,index,job?.master,control)+'<div class="stove-controls"><p class="fine">'+(job?esc(recipe.name)+' · '+recipe.method+' · '+support:support+' · 等待备料')+'</p>'+
-    (job?'<div class="stove-readout"><small class="live-heat" id="heat-'+job.id+'"></small></div>'+meter('fire-'+job.id,method.min/fireDoseLimit(method)*100,
-      (method.max-method.min)/fireDoseLimit(method)*100):'')+'</div></article>';
+    stoveScene(group,index,job?.master)+'<div class="stove-controls"><p class="stove-dish" title="'+(job?esc(recipe.name):'')+'">'+(job?esc(recipe.name):'尚无菜签')+'</p>'+
+    (job?'<div class="stove-readout"><small class="live-heat" id="heat-'+job.id+'"></small><small title="当前掌灶">'+support+'</small></div>'+meter('fire-'+job.id,method.min/fireDoseLimit(method)*100,
+      (method.max-method.min)/fireDoseLimit(method)*100)+firePanel('',job,recipe,paused):'<small>'+support+'</small>')+'</div></article>';
 }
 function ordersView(state,ui) {
   const tables=workTables(state);
   const current=tables.find(table=>table.id===ui.table)??tables[0];
   const queue=page(tables,ui,'table-queue',orderPageSize(ui));
   return '<section class="orders-panel">'+sec('大堂菜签',state.tables.filter(t=>t.status==='waiting').length+' 桌候菜 · 点桌号可指定统筹对象')+
-    (current?'<div class="table-queue" role="group" aria-label="选择桌号">'+queue.items.map(table=>
+    (current?'<div class="orders-queue"><div class="table-queue" role="group" aria-label="选择桌号">'+queue.items.map(table=>
       button('<span class="queue-identity">'+guestPortrait(table,true)+'<span>'+tableName(table)+(state.priorityTable===table.id?' · 急':'')+'</span></span><small id="queue-'+table.id+'">'+
         (table.status==='waiting'?'候菜':table.status==='paid'?'已结':'退席')+'</small>',
         'table',table.id,'queue-ticket '+(table.banquet?'private-pass ':'')+(table.encounter?'encounter-seat ':'')+(current.id===table.id?'active':'ghost'),false,
         'aria-pressed="'+(current.id===table.id)+'"')).join('')+
-      '</div>'+queue.controls+tableCard(state,current,ui):'<p class="well muted">暂无菜签，等小二带客入座。</p>')+'</section>';
-}
-function stoveTabs(state,active) {
-  return '<div class="work-tabs stove-tabs" role="group" aria-label="查看炉灶">'+stationNames.slice(0,stoveCount(state)).map((station,index)=>
-    button(station+' <small id="mini-stove-'+index+'">空闲</small>','station',String(index),active===index?'active':'ghost',
-      false,'aria-pressed="'+(active===index)+'"')).join('')+'</div>';
+      '</div>'+queue.controls+'</div>'+tableCard(state,current,ui):'<p class="well muted">暂无菜签，等小二带客入座。</p>')+'</section>';
 }
 function managementBar(state,ui,paused) {
-  const selected=state.tables.find(table=>table.id===ui.target&&table.status==='waiting');
-  const order=masterTarget(state,selected?.id);
+  const selected=state.tables.find(table=>table.id===(ui.target??ui.table)&&table.status==='waiting');
   const options=state.tables.filter(table=>table.status==='waiting').map(table=>choice(table.id,
     tableName(table)+(table.banquet?' · '+BANQUETS[table.banquet].name:'')+(table.visit?' · 生面孔':''),selected?.id));
   return '<div class="manager-strip" aria-label="掌柜临场指令"><label for="manager-table">统筹对象<select id="manager-table">'+
     choice('','自动择菜',selected?.id??'')+options.join('')+'</select></label><div class="manager-actions">'+
-    button('食神亲自掌勺<small id="master-clock"></small>','master',selected?.id,'primary',paused||!order||state.elapsed<state.masterAt,
-      'data-available="'+(!!order&&!paused)+'" title="目标菜火候 100，镬气增加。冷却 24 秒"')+
+    button('食神入神<small id="focus-clock"></small>','focus','',state.focusUntil>state.elapsed?'active':'primary',paused||!state.tables.some(t=>t.status==='waiting')||state.elapsed<state.masterAt,
+      'data-available="'+(!paused&&state.tables.some(t=>t.status==='waiting'))+'" title="七秒内放宽实操判定，稳住冒烟灶台"')+
     button('加急此桌<small id="rush-clock"></small>','rush',selected?.id,'ghost',paused||!selected||selected.id===state.priorityTable||state.elapsed<state.rushAt,
       'data-available="'+(!paused&&!!selected&&selected.id!==state.priorityTable)+'" title="优先分配空闲工位，加派人手送料，冷却 5 秒"')+
     button('奉茶安抚<small>'+(selected?.teaAtCourse!==undefined?'已奉茶':'+18 秒')+'</small>','tea',selected?.id,'ghost',
@@ -365,13 +386,14 @@ function kitchenView(state,ui) {
   const prep=state.jobs.find(job=>job.stage==='prep');
   const prepRecipe=prep&&recipeFor(state,prep);
   const prepStation='<article class="well station prep-station"><h3>'+icon('▦')+'案板</h3>'+
-    prepTheater(prepRecipe,prep?.helper)+(prep?'<p class="fine">'+esc(prepRecipe.name)+' · '+(STAFF[prep.helper]?.name??'老铺帮厨')+'</p>'+meter('cut-meter'):
+    prepTheater(prepRecipe,prep?.helper)+(prep?'<div class="bench-craft"><p class="fine">'+esc(prepRecipe.name)+' · '+GOODS[prepRecipe.main].name+' / '+GOODS[prepRecipe.side].name+'</p>'+knifeTrack('kitchen-knife')+
+      '<div class="rowline"><small id="kitchen-knife-count"></small>'+button('快斩 · 空格','chop',prep.id,'primary',paused)+'</div></div>':
       '<p class="fine">等待下一张菜签</p>')+'</article>';
-  const activeStation=Math.min(ui.station,stoveCount(state)-1);
   const stoves=stationNames.slice(0,stoveCount(state)).map((station,index)=>
-    !ui.small||index===activeStation?stoveCard(state,station,index,state.jobs.find(job=>job.stage==='cook'&&job.station===index),paused):'').join('');
-  const plates=state.jobs.filter(job=>job.stage==='plate').sort((a,b)=>Number(!!b.passUntil)-Number(!!a.passUntil));
-  const tray=page(plates,ui,'pass',ui.short?1:2);
+    stoveCard(state,station,index,state.jobs.find(job=>job.stage==='cook'&&job.station===index),paused)).join('');
+  const plates=state.jobs.filter(job=>job.stage==='plate').sort((a,b)=>Number(canPlate(state,b))-Number(canPlate(state,a))
+    ||Number(!!b.passUntil)-Number(!!a.passUntil));
+  const tray=page(plates,ui,'pass',ui.small||ui.short?1:2);
   const pass='<article class="well station pass-station"><h3>'+icon('▱')+'传菜台</h3>'+(plates.length?'<div class="stack pass-list">'+tray.items.map(job=>{
     const table=orderTable(state,job);
     const recipe=recipeFor(state,job);
@@ -379,20 +401,14 @@ function kitchenView(state,ui) {
     return '<div class="rowline pass-dish'+(table.banquet?' private-pass':'')+'"><span class="pass-porcelain" id="porcelain-'+job.id+'"'+
       (job.master||estimate.score>=92?' data-luminous':'')+'>'+dishMedallion(recipe.image)+'<span class="dish-steam" aria-hidden="true"><i></i><i></i></span></span>'+
       '<small>'+tableName(table)+' · '+esc(recipe.name)+'<span class="plate-heat" id="plate-heat-'+job.id+'"></span></small>'+
-      tag(job.passUntil?'装盘传菜':'等轮到此道','ink')+'</div>'+
-      (job.passUntil?meter('pass-meter-'+job.id):'');
+      button('亲手快传','fast-pass',job.id,'ghost',paused||!canPlate(state,job))+'</div>';
   }).join('')+'</div>'+tray.controls:'<p class="fine">按每桌菜签顺序自动传菜</p>')+'</article>';
   const upcoming=nextArrival(state);
-  const panel=ui.panels.kitchen??'work';
-  const splitBench=ui.small&&ui.low;
-  const kitchenTabs=[['work',splitBench?'炉灶':'工位实况']];
-  if (splitBench) kitchenTabs.push(['bench','切配与传菜']);
-  kitchenTabs.push(['orders','大堂菜签']);
   const settled=state.ledger.tables;
   const seatGoal=PACES[state.pace].waves.length+1;
   const goalText=settled>=seatGoal?'今日目标已达':'今日目标 '+seatGoal+' 桌';
   const serviceCue=upcoming===null?'正在招待到店客人':state.day===1&&!settled?'帮厨自动出菜 · 下一桌':'下一桌';
-  const tools='<div class="gamebar'+(paused?' paused-gamebar':'')+'"><div class="service-state"><span class="fine">'+
+  const tools='<div class="gamebar'+(paused?' paused-gamebar':'')+'" aria-label="后厨营业节奏"><div class="service-state"><span class="fine">'+
     (paused?'<strong>营业已暂停</strong>':serviceCue+(upcoming===null?'':' <b id="next-wave"></b> 秒'))+
     '</span><span class="service-sales" data-goal="'+goalText+'" data-met="'+(settled>=seatGoal)+'" style="--seat-progress:'+
       Math.min(100,settled/seatGoal*100)+'%" title="今日席位目标 '+seatGoal+' 桌，私宴与加席也计入已结桌数">'+
@@ -409,14 +425,10 @@ function kitchenView(state,ui) {
     '<path d="M12 13q0 4 4 7 0 4-5 4-4-1-4-4 1-3 5-7z"/></svg><strong>'+
     (state.streak?'灶火连旺 ×'+state.streak:'炉火初温')+'</strong></span>';
   return '<div class="kitchen-heading">'+hero('kitchen',termLabel(state.day),'后厨与大堂','',houseBanner(state)+streak,true)+tools+'</div>'+
-    managementBar(state,ui,paused)+(ui.small?tabs('kitchen',kitchenTabs,panel,'后厨工作区'):'')+
-    '<div class="kitchen-grid">'+(!ui.small||panel==='work'?'<section class="kitchen-work">'+
-    (ui.small?stoveTabs(state,activeStation):sec('后厨自动运转'))+'<div class="stations'+(state.expanded?' expanded-stations':'')+'">'+stoves+
-    (splitBench?'':prepStation+pass)+'</div></section>':'')+
-    (ui.small&&panel==='bench'?'<section class="stations">'+prepStation+pass+'</section>':'')+
-    (!ui.small||panel==='orders'?ordersView(state,ui):'')+'</div>';
+    managementBar(state,ui,paused)+'<div class="kitchen-grid"><section class="kitchen-work">'+
+    '<div class="stations'+(state.expanded?' expanded-stations':'')+'">'+stoves+prepStation+pass+'</div></section>'+ordersView(state,ui)+'</div>';
 }
-export function liveFields(state, root, paused=false) {
+export function liveFields(state, root) {
   const alerts=[];
   const setText = (node,value) => { if(node&&node.textContent!==String(value)) node.textContent=value; };
   const set = (id,value) => setText(root.querySelector('#'+id),value);
@@ -426,19 +438,59 @@ export function liveFields(state, root, paused=false) {
     node.style.setProperty('--val',clamp(value)+'%');
     node.classList.toggle('danger',risk);
   };
+  const knife=(id,job,recipe,elapsed,focus=false)=>{
+    const cue=chopCue(job,recipe,elapsed,focus);
+    const track=root.querySelector('#'+id);
+    if (!track) return;
+    track.style.setProperty('--cursor',cue.point*100+'%');
+    track.style.setProperty('--knife-left',(cue.target-cue.width)*100+'%');
+    track.style.setProperty('--knife-width',cue.width*200+'%');
+    track.toggleAttribute('data-ready',Math.abs(cue.point-cue.target)<=cue.width);
+    set(id+'-count',cue.done+' / '+cue.count+' 刀');
+  };
+  const fire=(id,job,recipe)=>{
+    const method=METHODS[recipe.method];
+    const status=stoveStatus(job,method);
+    const stove=root.querySelector('#stove-'+id);
+    if (stove) {
+      stove.dataset.fire=status.phase;
+      stove.dataset.intensity=job.heat;
+      setText(stove.querySelector('.stove-caption'),fireLabels[status.phase]);
+    }
+    fill('fire-'+id,job.dose/fireDoseLimit(method)*100,status.phase==='warning');
+    const cue=status.phase==='golden'?'金区 · 可起锅':status.phase==='warning'?'干烧 · 即刻救锅':
+      method.water?(job.dose>=boilDose(method)?'已沸 · 转文火':'催沸中'):method.wokFire?'热锅 · 猛火攒镬气':'升温中';
+    set('heat-'+id,cue+' · 焦痕 '+Math.round(job.scorch??0));
+    if(status.phase==='warning') alerts.push(id);
+  };
+  if (state.trial) {
+    const {job,recipe,elapsed}=state.trial;
+    fire('trial',job,recipe);
+    set('trial-clock',elapsed.toFixed(1)+' 秒');
+  }
+  if (state.phase==='duel') {
+    const {elapsed,player,rival}=state.duel;
+    set('duel-clock',Math.max(0,DUEL_SECONDS-elapsed).toFixed(1)+' 秒');
+    if(rival.job.stage==='cook') fire('duel-rival',rival.job,rival.recipe);
+    if(player?.job.stage==='prep') knife('duel-knife',player.job,player.recipe,elapsed);
+    if(player?.job.stage==='cook') fire('duel-player',player.job,player.recipe);
+  }
+  root.toggleAttribute('data-focus',state.phase==='service'&&state.elapsed<state.focusUntil);
   const upcoming=nextArrival(state);
   if (upcoming!==null) set('next-wave',Math.max(0,Math.ceil(upcoming-state.elapsed)));
-  for (const [action,at,label] of [['master',state.masterAt,'火候满分'],['rush',state.rushAt,'优先出菜']]) {
+  for (const [action,at,label] of [['focus',state.masterAt,'放宽判定'],['rush',state.rushAt,'优先出菜']]) {
     const control=root.querySelector('[data-action="'+action+'"]');
     if (!control) continue;
     const wait=Math.max(0,Math.ceil(at-state.elapsed));
     control.disabled=control.dataset.available!=='true'||wait>0;
-    set(action+'-clock',wait?wait+' 秒后可用':label);
+    const focus=action==='focus'&&state.focusUntil>state.elapsed;
+    set(action+'-clock',focus?'入神 '+Math.ceil(state.focusUntil-state.elapsed)+' 秒':wait?wait+' 秒后可用':label);
   }
   for (const table of state.tables.filter(t=>t.status==='waiting')) {
     const left=Math.max(0,table.deadline-state.elapsed);
     set('wait-'+table.id,Math.ceil(left));
     set('queue-'+table.id,Math.ceil(left)+'秒');
+    set('menu-'+table.id,Math.max(0,table.menuUntil-state.elapsed).toFixed(1));
     const duration=(table.served?(table.banquet?BANQUETS[table.banquet].gap:table.patience*.74):table.patience)+
       (table.teaAtCourse===table.served?TEA_SECONDS:0);
     fill('patience-'+table.id,left/duration*100,left<=9);
@@ -459,33 +511,9 @@ export function liveFields(state, root, paused=false) {
   }
   for (const job of state.jobs) {
     if (job.stage==='prep') {
-      const p=(state.elapsed-job.at)/Math.max(.01,job.until-job.at);
-      fill('cut-meter',p*100);
+      knife('kitchen-knife',job,recipeFor(state,job),state.elapsed,state.elapsed<state.focusUntil);
     } else if (job.stage==='cook') {
-      const recipe=recipeFor(state,job);
-      const method=METHODS[recipe.method];
-      const status=stoveStatus(job,method), warning=status.phase==='warning';
-      const spark=sparkState(job,recipe,state.elapsed);
-      const mini=root.querySelector('#mini-stove-'+job.station);
-      if (mini) {
-        setText(mini,job.master?'亲制':spark==='ready'?'点睛':status.phase==='golden'?'金火':Math.max(0,Math.ceil(job.cookUntil-state.elapsed))+'秒');
-        mini.dataset.fire=status.phase;
-        mini.toggleAttribute('data-spark-ready',spark==='ready'&&!paused);
-      }
-      const stove=root.querySelector('#stove-'+job.id);
-      if (stove&&stove.dataset.fire!==status.phase) {
-        stove.dataset.fire=status.phase;
-        setText(stove.querySelector('.stove-caption'),fireLabels[status.phase]);
-      }
-      const sparkButton=stove?.querySelector('.stove-spark-btn');
-      if (sparkButton) {
-        stove.dataset.spark=spark;
-        sparkButton.disabled=paused||spark!=='ready';
-        setText(sparkButton,sparkText(methodGroup(recipe.method),spark));
-      }
-      fill('fire-'+job.id,job.dose/fireDoseLimit(method)*100,warning);
-      set('heat-'+job.id,(job.master?'火候 100 · ':'')+Math.max(0,job.cookUntil-state.elapsed).toFixed(1)+' 秒完成');
-      if (warning) alerts.push(job.id);
+      fire(job.id,job,recipeFor(state,job));
     } else if (job.stage==='plate') {
       if (job.passUntil) fill('pass-meter-'+job.id,(1-(job.passUntil-state.elapsed)/passSeconds(job.passer))*100);
       const node=root.querySelector('#plate-heat-'+job.id);
@@ -501,8 +529,45 @@ export function liveFields(state, root, paused=false) {
   }
   return alerts;
 }
-export const starterDraft = () => ({name:'',region:'川菜',main:'chicken',side:'greens',season:'chili',method:'爆',course:1,salt:5,sweet:5,acid:7,oil:7,price:42,enabled:true});
+function craftStation(id,recipe,job,commands='') {
+  const method=METHODS[recipe.method],group=methodGroup(recipe.method);
+  const name=esc(recipe.name);
+  return '<article class="well cooking-station craft-stove" data-method-group="'+group+'" data-fire="'+(job?.stage==='cook'?'warming':'idle')+'" id="stove-'+id+'">'+
+    '<div class="rowline"><h3>'+name+'</h3><span class="stove-caption"></span></div>'+stoveScene(group,id,false)+
+    (job?.stage==='cook'?'<p class="live-heat" id="heat-'+id+'"></p>'+meter('fire-'+id,method.min/fireDoseLimit(method)*100,
+      (method.max-method.min)/fireDoseLimit(method)*100):'')+commands+'</article>';
+}
+function trialView(state) {
+  const {recipe,job}=state.trial;
+  return head('小灶盲试','试味人只在起锅后亮分。把菜做到火候条金区再离火。')+
+    '<section class="craft-trial">'+craftStation('trial',recipe,job,'<p class="fine">开灶 <b id="trial-clock"></b> · '+
+      SEQUENCES[recipe.sequence]?.label+'</p>'+firePanel('trial',job,recipe))+'</section>';
+}
+function duelLiveView(state,ui) {
+  const {brief,player,rival}=state.duel;
+  const paused=!!ui.hold;
+  const rivalStatus=rival.result?(rival.result.fault?'对手出锅失手 · '+rival.result.fault:'对手已送审，评委封分'):
+    rival.job.stage==='prep'?'对手正在切配，尚未升火':'对手掌火中，留意火候走势';
+  const readyForm='<form class="well duel-setup" data-form="duel-start"><h3>本楼排菜</h3>'+
+    '<label class="form-line">限定技法<select name="method">'+brief.methods.map(id=>choice(id,id)).join('')+'</select></label>'+
+    '<label class="form-line">核心调料<select name="season">'+Object.entries(SEASONINGS).map(([id,s])=>choice(id,s.name)).join('')+'</select></label>'+
+    '<label class="form-line">投料时机<select name="sequence">'+Object.entries(SEQUENCES).map(([id,s])=>choice(id,s.label)).join('')+'</select></label>'+
+    '<button type="submit" class="btn primary">揭题开灶</button></form>';
+  let home=readyForm;
+  if(player) {
+    const {recipe,job,result}=player;
+    const prep='<div class="duel-knife"><p>金区亮起时快斩，满刀后立刻上灶。</p>'+knifeTrack('duel-knife')+
+      '<div class="rowline"><small id="duel-knife-count"></small>'+button('快斩 · 空格','duel-step','','primary',paused,'data-move="chop"')+'</div></div>';
+    home=craftStation('duel-player',recipe,job,result?'<p class="fine">本楼已送审，等待另一盘。</p>':
+      job.stage==='prep'?prep:firePanel('duel',job,recipe,paused));
+  }
+  return head('丰泰楼 · 双灶斗菜',GOODS[brief.main].name+' · '+brief.title,player?
+    '<div class="buttons duel-clock"><strong id="duel-clock"></strong>'+button(paused?'继续对垒':'暂停','pause','','ghost')+'</div>':'')+
+    '<section class="duel-live-grid">'+craftStation('duel-rival',rival.recipe,rival.job,'<p class="fine">'+rivalStatus+'</p>')+home+'</section>';
+}
+export const starterDraft = () => ({name:'',region:'川菜',main:'chicken',side:'greens',season:'chili',method:'爆',sequence:'bloom',course:1,salt:5,sweet:5,acid:7,oil:7,price:42,enabled:true});
 function labView(state,ui) {
+  if(state.trial) return trialView(state);
   const d=ui.draft;
   const current=ui.panels.lab??'recipe';
   const header=head('研味室工坊','选一味起手，按客群口味微调，再开小灶试菜。')+
@@ -521,6 +586,7 @@ function labView(state,ui) {
     select('region','菜系',Object.entries(REGIONS).map(([k,r])=>choice(k,k+(r.unlock>state.day?' · 第 '+r.unlock+' 日':''),d.region,r.unlock>state.day)))+
     select('method','技法',Object.keys(METHODS).map(m=>choice(m,m,d.method)))+select('main','主料',goods('main'))+select('side','辅料',goods('side'))+
     select('season','核心调料',Object.entries(SEASONINGS).map(([k,s])=>choice(k,s.name,d.season)))+
+    select('sequence','投料时机',Object.entries(SEQUENCES).map(([k,s])=>choice(k,s.label,d.sequence)))+
     select('course','席面次序',COURSES.map((c,i)=>choice(i,c,Number(d.course))))+'</div>';
   const seasoning='<div class="ranges">'+levels+'</div><div class="lab-trade"><label class="form-line">挂牌价<input name="price" type="number" min="8" max="168" required value="'+esc(d.price)+'"></label>'+
     '<label><input type="checkbox" name="enabled" '+(d.enabled?'checked':'')+'> 试菜后立即挂牌</label></div>';
@@ -533,10 +599,10 @@ function labView(state,ui) {
   const presets='<div class="lab-presets" role="group" aria-label="风味预设">'+Object.entries(LAB_PRESETS).map(([key,preset])=>
     button(preset.label,'lab-preset',key,ui.labPreset===key?'active':'ghost',false,
       'aria-pressed="'+(ui.labPreset===key)+'"')).join('')+'</div>';
-  const finish='<div class="lab-submit"><p class="fine">清晨可试菜，耗主辅料各 1 份与 ¥16。</p>'+
-    '<button class="btn primary" type="submit"'+disabled(state.phase!=='morning')+'>试菜定谱 · ¥16</button></div>';
+  const finish='<div class="lab-submit"><p class="fine">用主辅料各 1 份开一口小灶，成色起锅后揭晓。</p>'+
+    '<button class="btn primary" type="submit"'+disabled(state.phase!=='morning')+'>试菜炼谱 · ¥16</button></div>';
   const form='<form class="well lab-form" data-form="research" id="research">'+presets+
-    (ui.small?'<p id="lab-quick-score" class="lab-quick-score"></p>':'')+
+    (!ui.small||current==='recipe'?'<p id="lab-process-hint" class="fine lab-process-hint"></p>':'')+
     (!ui.small?fields+seasoning:current==='recipe'?fields:seasoning)+finish+'</form>';
   return header+'<div class="lab">'+(!ui.small?form+chart:current==='chart'?chart:form)+'</div>';
 }
@@ -546,23 +612,18 @@ export function drawLab(root,ui,state) {
     if (output) output.value=ui.draft[key];
   }
   const cvs=root.querySelector('#radar');
-  const quick=root.querySelector('#lab-quick-score');
+  const quick=root.querySelector('#lab-process-hint');
   if (!cvs&&!quick) return;
-  const report=labReport(state,ui.draft,ui.guest);
-  const test=report.sample;
-  const marker=target=>target.name+' '+target.score+' · '+(target.remaining?'差 '+target.remaining+' 分':'已达标');
-  if (quick) quick.textContent='预计 '+test.score+' 分 · '+marker(report.thresholds.find(target=>target.remaining)??report.thresholds[1]);
+  const report=previewLab(ui.draft,state.day,ui.guest);
+  if (quick) quick.textContent=report.hint;
   if (!cvs) return;
   const signature=ui.compareSignature?signatureRecipes(state)[0]:null;
-  drawRadar(cvs,report.profile,GUESTS[ui.guest].target,signature);
-  root.querySelector('#preview-lab').innerHTML='<div class="lab-legend"><span>● 预计风味</span><span>┄ 客群偏好</span>'+
+  drawRadar(cvs,report.profile,report.guest,signature,report.target);
+  root.querySelector('#preview-lab').innerHTML='<div class="lab-legend"><span>● 风味趋向</span><span>┄ 客群偏好</span><span>▧ 菜系区间</span>'+
     (signature?'<span class="lab-radar-signature">┈ '+esc(signature.name)+'</span>':'')+'</div>'+
-    '<p>预计 '+test.grade+' <strong class="summary-label">'+test.score+' 分</strong> · '+GUESTS[ui.guest].name+'契合 '+test.fit+'%</p>'+
-    '<div class="lab-targets">'+report.thresholds.map(target=>tag(marker(target),target.remaining?'':'good')).join('')+'</div>'+
-    '<ol class="lab-diagnosis" aria-label="大厨试味口诀"><li>'+esc(report.advice)+'</li><li>'+esc(report.style)+'</li>'+
-    (!report.stocked?'<li>库存不足，暂按 95 鲜度预估。</li>':seasonalRecipe(ui.draft,state.day)?'<li>用料当旬，鲜香已计入预估。</li>':'')+'</ol>';
+    '<p class="fine">'+(seasonalRecipe(ui.draft,state.day)?'此配方有入旬鲜香。':'盐糖醋油可调轮廓。')+' 火候和入口成色以盲试为准。</p>';
 }
-function drawRadar(cvs,profile,target,signature) {
+function drawRadar(cvs,profile,target,signature,band) {
   const ctx=cvs.getContext('2d'), mid=155, radius=100;
   if (!ctx) return;
   const ringColor=target?'#654a38':'#b89972';
@@ -581,8 +642,12 @@ function drawRadar(cvs,profile,target,signature) {
     const [x,y]=point(i,100),[tx,ty]=point(i,128);
     ctx.beginPath();ctx.moveTo(mid,mid);ctx.lineTo(x,y);ctx.strokeStyle=ringColor;ctx.stroke();
     ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='14px Microsoft YaHei UI, sans-serif';ctx.fillStyle=target?'#f7dbad':'#563526';
-    ctx.fillText(label+' '+profile[i],tx,ty);
+    ctx.fillText(band?label:label+' '+profile[i],tx,ty);
   });
+  if (band) {
+    polygon(band.map((v,i)=>point(i,Math.min(100,v+10))),'#b7915c','#e6b77525');
+    polygon(band.map((v,i)=>point(i,Math.max(0,v-10))),'#b7915c');
+  }
   if (target) {
     ctx.setLineDash([4,3]);
     polygon(target.map((v,i)=>point(i,v)),'#adc983','#8ded7613');
@@ -603,7 +668,8 @@ export function labTrialContents(kind,{recipe,report}) {
   if (kind==='lab-feedback') return '<div class="dialog-top"><h2 id="dialog-title">试味手记</h2>'+
     button('继续研味','dismiss','','ghost',false,'autofocus')+'</div>'+
     '<section class="lab-feedback"><div class="lab-feedback-score"><span>'+esc(recipe.name)+'</span><strong>'+score+' <small>分 · '+grade+'</small></strong></div>'+
-    '<p class="lab-next-mark">距绝味入榜还差 '+(83-score)+' 分。</p><p>'+esc(report.advice)+'</p><p class="fine">'+esc(report.style)+'</p></section>';
+    '<p class="lab-next-mark">'+(score<57?'未入菜牌 · 请重新试烹':'距绝味入榜还差 '+(83-score)+' 分。')+
+    '</p><p>'+esc(report.advice)+'</p><p class="fine">'+esc(report.style)+'</p></section>';
   return '<div class="dialog-top"><h2 id="dialog-title">小灶试烹</h2>'+button('跳过揭盖','lab-skip','','ghost',false,'autofocus')+'</div>'+
     '<div class="trial-theater"><div class="trial-halo"></div><div class="trial-steam"><i></i><i></i><i></i></div>'+
     '<svg viewBox="0 0 270 150" class="trial-pot" aria-hidden="true"><ellipse cx="135" cy="129" rx="97" ry="10" fill="#190e0c"/>'+
@@ -672,7 +738,8 @@ function staffView(state,ui) {
   return head('酒楼班底','晨间招募、结薪与排班。每个工位只能安排一人。')+'<div class="staff-grid">'+staff.items.map(([key,member])=>{
     const hired=state.staff.find(m=>m.key===key);
     return '<article class="well staff-card"><div class="rowline"><h3>'+member.name+' · '+member.title+'</h3>'+tag(hired?'在册 · '+STAFF_ROLES[hired.role]:'待招募',hired?'good':'ink')+'</div>'+
-      '<p class="fine">'+member.note+' 每日薪酬 '+money(member.salary)+'。</p><div class="buttons">'+(hired?Object.entries(STAFF_ROLES).filter(([id])=>id!=='stove'||member.auto)
+      '<p class="fine">'+member.note+' 每日薪酬 '+money(member.salary)+'。</p><div class="buttons">'+(hired?Object.entries(STAFF_ROLES).filter(([id])=>
+        (!id.startsWith('stove')||member.auto)&&(id!=='stove-three'||state.expanded))
         .map(([id,name])=>button(name,'assign',key,hired.role===id?'active':'ghost',state.phase!=='morning','data-role="'+id+'" aria-pressed="'+(hired.role===id)+'"')).join('')+
         button('结薪遣散','release',key,'danger',state.phase!=='morning'):button('招募 · '+money(member.hire),'hire',key,'primary',state.phase!=='morning'||state.cash<member.hire))+'</div></article>';
   }).join('')+'</div>'+staff.controls;
@@ -810,6 +877,7 @@ const morningActions={market:'采买与竞价',menu:'调价与挂牌',lab:'试�
 export const showServiceNotice = (state,ui) => state.phase==='service'&&ui.view!=='kitchen'&&
   (ui.view!=='ledger'||(ui.panels.ledger??'overview')!=='overview');
 export function renderView(state,ui) {
+  if(state.phase==='duel') return duelLiveView(state,ui);
   const actions=morningActions[ui.view];
   const notice=showServiceNotice(state,ui)&&actions?
     '<aside class="service-notice" aria-label="营业提醒"><p><strong>当前正在营业</strong><span>'+actions+'请于清晨 05:00 开堂前进行。</span></p>'+
@@ -826,14 +894,26 @@ export function dialogContents(kind,state,key) {
     return recipe?showcaseCard(state,recipe):'';
   }
   if (kind==='restart') return '<div class="dialog-top"><h2 id="dialog-title">重开酒楼</h2>'+button('返回','dismiss','','ghost')+'</div><div class="stack"><p>当前经营存档将覆盖，从第 1 日清晨重新开张。随园食单继续保留。</p>'+button('确认从头经营','restart-now','','danger')+'</div>';
-  if (kind==='help') return '<div class="dialog-top"><h2 id="dialog-title">掌柜指南</h2>'+button('关上','dismiss','','ghost')+'</div><div class="stack"><p>清晨在早市、菜牌、研味室与班底备好食材、菜单和人手，然后点「开堂迎客」看帮厨自动出菜收钱。</p><p>需要时派食神掌勺、点桌加急或奉茶，也可选倍速或快进收市，打烊盘账后点「翌日赴市」。</p>'+button('重开酒楼','restart','','danger')+'</div>';
+  if (kind==='help') return '<div class="dialog-top"><h2 id="dialog-title">掌柜指南</h2>'+button('关上','dismiss','','ghost')+'</div><div class="stack"><p>清晨验货递价，配菜练一轮小灶。开堂后帮厨照常出菜；想冲高分就趁金区快斩、盯火起锅，再趁热亲手传桌。</p><p>客人看牌时能荐菜。爆炒以猛火颠勺，汤水沸后收文火。收市盘账后点「翌日赴市」。</p>'+button('重开酒楼','restart','','danger')+'</div>';
   const lot=offer(state,key),g=GOODS[key];
   if (!lot||!g) return '';
-  const isBid=kind==='bid-dialog';
+  if (kind==='bid-dialog') {
+    const round=lot.auction;
+    const minimum=round?round.rival+1:lot.opening;
+    return '<div class="dialog-top"><h2 id="dialog-title">暗标 · '+g.name+'</h2>'+button('稍后再议','dismiss','','ghost')+
+      '</div><form class="modal-form auction-form" data-form="bid-step" data-key="'+key+'">'+
+      '<p>'+(round?'第 '+round.round+' 手 · 丰泰楼'+round.response+'，跟价 '+money(round.rival)+'。':
+        '整批 '+lot.qty+' 份 · 起拍 '+money(lot.opening)+'。先出手，再看同行是否跟价。')+'</p>'+
+      '<label class="form-line">整批报价（元）<input type="number" name="value" autofocus required step="1" value="'+minimum+
+      '" min="'+minimum+'" max="'+state.cash+'"></label><div class="buttons">'+
+      '<button class="btn primary" type="submit" name="move" value="raise"'+disabled(state.cash<minimum)+'>'+(round?'抬压一步':'出初价')+'</button>'+
+      (round?'<button class="btn ghost" type="submit" name="move" value="cap"'+disabled(state.cash<minimum)+'>一口封顶</button>'+
+        button('撒手让坑','bid-drop',key,'danger'):'')+'</div></form>';
+  }
   const remaining=lot.retailRemaining;
   const max=Math.min(remaining,Math.floor(state.cash/lot.retailPrice));
-  return '<div class="dialog-top"><h2 id="dialog-title">'+(isBid?'递价':'零买')+' · '+g.name+'</h2>'+button('关上','dismiss','','ghost')+'</div><form class="modal-form" data-form="'+(isBid?'bid':'retail')+'" data-key="'+key+'">'+
-    '<p>'+(isBid?'整批 '+lot.qty+' 份。起拍 '+money(lot.opening)+'，遇同价同行优先。'+(state.scouted?' 盘口 '+money(lot.benchmark)+'。':''):'单份 '+money(lot.retailPrice)+'，零买鲜度 89%，尚余 '+remaining+' 份。')+'</p>'+
-    '<label class="form-line">'+(isBid?'整批报价（元）':'零买份数')+'<input type="number" name="value" autofocus required step="1" value="'+(isBid?lot.opening:max>0?1:0)+'" min="'+(isBid?lot.opening:1)+'" max="'+(isBid?state.cash:max)+'"></label>'+
-    '<button class="btn primary" type="submit"'+disabled(isBid?state.cash<lot.opening:max<1)+'>'+(isBid?'确认递价':'确认买入')+'</button></form>';
+  return '<div class="dialog-top"><h2 id="dialog-title">零买 · '+g.name+'</h2>'+button('关上','dismiss','','ghost')+'</div>'+
+    '<form class="modal-form" data-form="retail" data-key="'+key+'"><p>单份 '+money(lot.retailPrice)+'，零买鲜度 89%，尚余 '+remaining+' 份。</p>'+
+    '<label class="form-line">零买份数<input type="number" name="value" autofocus required step="1" value="'+(max>0?1:0)+'" min="1" max="'+max+'"></label>'+
+    '<button class="btn primary" type="submit"'+disabled(max<1)+'>确认买入</button></form>';
 }

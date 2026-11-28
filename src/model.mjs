@@ -4,6 +4,11 @@ export const clamp = (value, min=0, max=100) => Math.max(min, Math.min(max, valu
 export const round = (value, places=0) => Math.round(value * 10 ** places) / 10 ** places;
 export const mean = values => values.reduce((sum, value) => sum + value, 0) / (values.length || 1);
 export const TERM_LENGTH = 4;
+export const SEQUENCES = {
+  bloom:{label:'先炝底油',hint:'香与镬气上扬，久炒会损酸。'},
+  edge:{label:'起锅前烹醋',hint:'保住锅边酸香，油香较轻。'},
+  glaze:{label:'后勾芡锁鲜',hint:'留鲜护汁，镬气稍收。'},
+};
 export function seasonFor(day) {
   const offset=Math.max(0,Math.floor(day)-1);
   return {...SOLAR_TERMS[Math.floor(offset/TERM_LENGTH)%SOLAR_TERMS.length],dayInTerm:offset%TERM_LENGTH+1};
@@ -37,6 +42,14 @@ function baseFlavor(recipe, factors={}) {
   blend[4] = blend[4] * (.56 + freshness * .0044) + cut * .065;
   blend[5] = (blend[5] * .69 + method.aroma * .31) * (.67 + fire * .0033);
   blend[6] = (blend[6] * .32 + method.wok * .68) * (.25 + fire * .0075);
+  const process=recipe.sequence;
+  if (process==='bloom') {
+    blend[2]*=.72;blend[5]*=1.18;blend[6]*=1.12;
+  } else if (process==='edge') {
+    blend[2]=blend[2]*1.16+4;blend[5]*=.92;blend[6]*=1.04;
+  } else if (process==='glaze') {
+    blend[4]=blend[4]*1.13+5;blend[5]*=1.05;blend[6]*=.86;
+  }
   blend[6] += factors.wokBonus??0;
   return blend.map(value => round(clamp(value)));
 }
@@ -81,6 +94,7 @@ export function cleanRecipe(draft, day, id) {
   const art = { 川菜:'kung',湘菜:'kung',粤菜:'grouper',浙菜:'grouper',鲁菜:'smoked',徽菜:'smoked',淮扬菜:'lion',闽菜:'lion' };
   const seasonalArt={bamboo:'lion',yellowcrab:'grouper',autumncrab:'grouper',lamb:'lion'};
   let image=seasonalArt[draft.main]??art[draft.region];
+  if (['duel-secret','home-plate','rival-plate'].includes(id)) image=draft.main==='lamb'?'lion':'grouper';
   if (id.startsWith('custom')&&!GOODS[draft.main].term) {
     if (draft.main==='fish') image='grouper';
     else if (['炖','煨'].includes(draft.method) || draft.main!=='chicken') image='lion';
@@ -89,7 +103,7 @@ export function cleanRecipe(draft, day, id) {
   return {
     id, name, region:draft.region, main:draft.main, side:draft.side, season:draft.season, method:draft.method, ...levels,
     price:round(clamp(Number(draft.price),8,168)), course:round(clamp(Number(draft.course),0,2)),
-    image, enabled:Boolean(draft.enabled),
+    image, enabled:Boolean(draft.enabled),...(has(SEQUENCES,draft.sequence)?{sequence:draft.sequence}:{}),
   };
 }
 
@@ -100,7 +114,7 @@ export function needs(recipe) {
 }
 
 export function freshness(lot, day, elapsed=0) {
-  return round(clamp(lot.initial * (1 - Math.max(0, day - lot.day + elapsed / 720) / GOODS[lot.good].shelf)));
+  return round(clamp(lot.initial * (1 - Math.max(0, day - lot.day + elapsed / 720) * (lot.decay??1) / GOODS[lot.good].shelf)));
 }
 
 export function available(lots, good, day, elapsed=0) {
@@ -131,10 +145,19 @@ export const fireDoseLimit = method => method.max+OVERCOOK_LIMIT;
 const SCORCH_WARNING = 12;
 const OVERCOOK_SCORCH = 15;
 export const fireCutoff = (job, method) => job.dose>=fireDoseLimit(method)||job.scorch>=SCORCH_LIMIT;
-export const fireFault = (job, method) => job.scorch>SCORCH_WARNING||job.dose>method.max
-  ? '焦苦' : job.dose<method.min*.65?'生腥':job.dose<method.min?'寡淡':'';
+export const fireFault = (job, method, margin=0) => job.scorch>SCORCH_WARNING+margin*4||job.dose>method.max+margin
+  ? '焦苦' : job.dose<method.min*.65?'生腥':job.dose<method.min-margin?'寡淡':'';
 
-function fireRates(heat, method) {
+export const boilDose = method => method.ideal*.35;
+export function fireRates(job, method) {
+  const heat=job.heat;
+  if (job.manual&&method.water) {
+    const boiling=job.dose>=boilDose(method)-1e-7;
+    return {dose:[0,1,1.18,1.45][heat],scorch:boiling?[0,0,4.8,12][heat]:0};
+  }
+  if (job.manual&&method.wokFire) {
+    return {dose:[0,.49,.77,1][heat],scorch:heat===3&&job.dose>=method.ideal-1e-7?4:0};
+  }
   const ratios = [0, .47, .76, 1];
   return {
     dose:heat === method.heat ? 1 : Math.min(1.12,.8*ratios[heat]/ratios[method.heat]),
@@ -143,15 +166,20 @@ function fireRates(heat, method) {
 }
 
 export function integrateFire(job, delta, method) {
-  const rates=fireRates(job.heat,method);
-  const dose=job.dose+delta*rates.dose;
-  const scorch=job.scorch+delta*rates.scorch+Math.max(0,dose-Math.max(job.dose,method.max))*OVERCOOK_SCORCH;
-  return { dose, scorch };
+  const rates=fireRates(job,method);
+  const boundary=job.manual?(method.water?boilDose(method):method.wokFire?method.ideal:Infinity):Infinity;
+  const before=job.dose<boundary-1e-7&&rates.dose>0?Math.min(delta,(boundary-job.dose)/rates.dose):delta;
+  const reached=job.dose+before*rates.dose;
+  const later=fireRates({...job,dose:reached},method);
+  const dose=reached+(delta-before)*later.dose;
+  const scorch=job.scorch+before*rates.scorch+(delta-before)*later.scorch+Math.max(0,dose-Math.max(job.dose,method.max))*OVERCOOK_SCORCH;
+  return {dose:round(dose,8),scorch:round(scorch,8)};
 }
 
 export function stoveStatus(job, method) {
   if (job.dose>method.max || job.scorch>SCORCH_WARNING) {
-    const rates=fireRates(job.heat,method);
+    const rates=fireRates(job,method);
+    if (!rates.dose&&!rates.scorch) return {phase:'warning',remaining:Infinity};
     const untilMax=Math.max(0,(method.max-job.dose)/rates.dose);
     const remainingScorch=Math.max(0,SCORCH_LIMIT-job.scorch);
     const scorchToMax=untilMax*rates.scorch;
@@ -171,7 +199,7 @@ export function fireScore(dose, scorch, method) {
 
 export function plateHeat(job,elapsed,threshold=null) {
   const seconds=Math.max(0,elapsed-(job.heldAt??elapsed));
-  const fire=clamp((job.fire??0)-Math.max(0,seconds-4)*1.8);
+  const fire=clamp((job.fire??0)-Math.max(0,seconds-(job.quick?4:job.manual?2.4:4))*1.8);
   return {seconds,fire,warning:threshold!==null&&fire<threshold};
 }
 
@@ -182,6 +210,6 @@ export function kitchenGrade(seed,day,job,station) {
   if (station==='prep') return job.helper==='lin'&&draw<.18?72:STAFF[job.helper]?.cut??86;
   if (station==='pass') return job.passer==='chen'?100:job.passer==='lin'?(draw<.16?78:94):job.passer==='zhou'?96:90;
   if (job.master) return 100;
-  const grade=job.helper==='zhou'?96:88;
+  const grade=job.helper==='zhou'?96:83;
   return clamp(grade+Math.floor(draw*5)+(job.toss?.boost??0)-job.scorch);
 }

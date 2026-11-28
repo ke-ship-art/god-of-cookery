@@ -8,8 +8,9 @@ import { renderView } from '../src/views.mjs';
 const step=(state,type,fields={})=>transition(state,{type,...fields}).state;
 
 test('亲制印章留在灶景内，火候文字和进度条仍在独立控制区',()=>{
-  const cooking=step(step(createGame(),'open'),'tick',{dt:4.2});
-  const mastered=step(cooking,'master',{id:cooking.tables[0].id});
+  const cooking=step(step(createGame(),'open'),'tick',{dt:8.2});
+  const mastered=structuredClone(cooking);
+  mastered.jobs[0].master=true;
   const html=renderView(mastered,{view:'kitchen',panels:{},pages:{},station:0});
   assert.match(html,/<span class="master-stove-seal">食神亲制<\/span><\/div><div class="stove-controls">/);
   assert.equal((html.match(/class="master-stove-seal"/g)||[]).length,1);
@@ -45,15 +46,16 @@ test('演出由状态差触发一次，桌台飘字计入实际赏钱，快进�
   const tea=step(state,'tea',{id:state.tables[0].id});
   assert.equal(serviceChanges(state,tea,'tea').tea,true);
   assert.equal(serviceChanges(tea,tea,'tick').tea,false);
-  state=step(tea,'tick',{dt:4.2});
+  state=step(tea,'tick',{dt:8.2});
   assert.equal(serviceChanges(tea,state,'tick').firing.length,1);
-  const master=step(state,'master',{id:state.tables[0].id});
+  const master=structuredClone(state);
+  master.jobs[0].master=true;
   assert.equal(serviceChanges(state,master,'master').mastered.length,1);
-  const plated=step(master,'tick',{dt:8.2});
+  const plated=step(master,'tick',{dt:8.5});
   const first=serviceChanges(master,plated,'tick');
   assert.equal(first.served.length,1);
   assert.equal(dishTier(first.served[0].result.score),'excellent');
-  const paid=step(plated,'tick',{dt:20});
+  const paid=step(plated,'tick',{dt:21});
   const end=serviceChanges(plated,paid,'tick');
   assert.equal(end.settled[0].status,'paid');
   assert.equal(end.takings,paid.ledger.sales+paid.ledger.tips);

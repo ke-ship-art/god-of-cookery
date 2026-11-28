@@ -5,7 +5,7 @@ import { guestPortrait, guestRole, tableQuote } from '../src/dining-art.mjs';
 import { createGame, recipeFor, transition, VERSION } from '../src/game.mjs';
 import { quality } from '../src/model.mjs';
 import { hydrateSave } from '../src/save.mjs';
-import { ENCOUNTERS, encounterFor, sparkWindow } from '../src/service-events.mjs';
+import { ENCOUNTERS, encounterFor } from '../src/service-events.mjs';
 import { serviceChanges } from '../src/stage-show.mjs';
 import { renderView } from '../src/views.mjs';
 
@@ -15,29 +15,30 @@ const open=()=>step(createGame(),'open');
 const morningTwo=()=>step(step(open(),'fast-forward'),'next');
 const kitchen={view:'kitchen',panels:{},pages:{},station:0};
 
-test('点睛在爆炒的 1.7 秒打开，截止于离火，每锅最多一次且保存增益',()=>{
-  const before=step(open(),'tick',{dt:5.89});
+test('颠勺要猛火且热锅，三次上限和连颠增益可存盘',()=>{
+  const before=step(open(),'tick',{dt:8.2});
   const id=before.jobs[0].id;
-  const recipe=recipeFor(before,before.jobs[0]);
-  assert.equal(sparkWindow(before.jobs[0],recipe,before.elapsed),false);
-  assert.equal(step(before,'spark',{id}),before);
-  const ready=step(before,'tick',{dt:.01});
-  const job=ready.jobs[0];
-  assert.equal(sparkWindow(job,recipe,ready.elapsed),true);
-  assert.equal(sparkWindow(job,recipe,job.cookUntil),false);
-  assert.match(renderView(ready,kitchen),/淋明油 · \+8 镬气/);
+  const heat=step(before,'stove-heat',{id,heat:3});
+  const early=step(heat,'toss',{id});
+  assert.equal(early.jobs[0].toss.boost,0);
+  assert.ok(early.jobs[0].scorch>heat.jobs[0].scorch);
+  const ready=step(heat,'tick',{dt:2.8});
+  assert.match(renderView(ready,kitchen),/颠勺/);
   const paused=renderView(ready,{...kitchen,hold:'manual'});
-  assert.match(paused,/data-action="spark"[^>]* disabled/);
-  assert.doesNotMatch(renderView(step(ready,'master',{id:job.table}),kitchen),/data-action="spark" data-key="j22"/);
-  const touched=step(ready,'spark',{id});
+  assert.match(paused,/data-action="toss"[^>]* disabled/);
+  const touched=step(ready,'toss',{id});
   assert.equal(touched.jobs[0].sparked,true);
-  assert.deepEqual(touched.jobs[0].toss,{timing:'clean',boost:8});
-  assert.equal(touched.jobs[0].cookUntil,job.cookUntil);
-  assert.equal(step(touched,'spark',{id}),touched);
-  assert.deepEqual(roundTrip(touched),touched);
-  assert.equal(serviceChanges(ready,touched,'spark').sparked.length,1);
-  const plain=step(ready,'fast-forward');
-  const improved=step(touched,'fast-forward');
+  assert.deepEqual(touched.jobs[0].toss,{timing:'clean',boost:7});
+  assert.equal(step(touched,'toss',{id}),touched);
+  let third=touched;
+  for(let i=0;i<2;i++) third=step(step(third,'tick',{dt:.4}),'toss',{id});
+  assert.equal(third.jobs[0].toss.boost,21);
+  assert.equal(step(step(third,'tick',{dt:.4}),'toss',{id}).jobs[0].tosses,3);
+  assert.deepEqual(roundTrip(third),third);
+  assert.equal(serviceChanges(ready,touched,'toss').sparked.length,1);
+  const plain=step(before,'fast-forward');
+  const pull=step(step(third,'tick',{dt:1.4}),'pull',{id});
+  const improved=step(step(pull,'fast-pass',{id}),'fast-forward');
   assert.equal(plain.ledger.tables,4);
   assert.equal(plain.ledger.walkouts,0);
   assert.equal(plain.jobs[0].sparked,undefined);
@@ -46,8 +47,8 @@ test('点睛在爆炒的 1.7 秒打开，截止于离火，每锅最多一次且
 
 test('既有 v8 档案自动补齐连旺字段，排除坏数据，又能完整留存新的营业进度',()=>{
   const state=open();
-  assert.equal(VERSION,8);
-  const old=structuredClone(state);
+  assert.equal(VERSION,9);
+  const old={...structuredClone(state),version:8};
   delete old.streak;
   assert.deepEqual(roundTrip(old),state);
   assert.equal(roundTrip({...state,streak:-3}).streak,0);
